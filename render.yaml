@@ -193,6 +193,32 @@ services:
       - key: APIFY_VAULT_TIMEOUT_SECONDS
         sync: false
 
+      # Unattended jobs. All default off except the intel syncs, because each one acts
+      # on a customer's data or spend without anyone present, so enabling them is a
+      # decision per deployment rather than a default.
+      #
+      #   ENABLE_MONTHLY_AUDITS   SEO + GEO for every workspace with a site URL, 06:00
+      #                           UTC on the 1st. Needs PAGESPEED_API_KEY first or every
+      #                           scheduled run skips the performance check silently;
+      #                           the scheduler warns at startup when it is missing.
+      #   ENABLE_RULE_ENFORCEMENT PAUSES live Meta campaigns that breach their own
+      #                           auto-kill limits, every 30 minutes. Read
+      #                           core/rule_enforcer.py before switching this on.
+      #   DISABLE_SCHEDULED_TASKS Set to turn OFF the Marketing Calendar runner, which
+      #                           is otherwise on.
+      #
+      # One caveat for all of them on `plan: free`: the scheduler is in-process with an
+      # in-memory job store, and Render spins a free instance down after ~15 minutes
+      # idle. The keep-alive workflow pings /health every 10 minutes to hold it awake,
+      # but GitHub's scheduled runners are best-effort. If the instance is down at the
+      # moment a cron is due, that run does not happen and is NOT replayed on restart -
+      # the next fire is simply the next scheduled one. Treat these as best-effort
+      # until the service moves off the free plan.
+      - key: ENABLE_MONTHLY_AUDITS
+        sync: false
+      - key: ENABLE_RULE_ENFORCEMENT
+        sync: false
+
 # ── Vercel (frontend) environment variables ──────────────────────────────────────────
 # Set in the Vercel project settings; they are inlined at build time, so redeploy after
 # changing them.
