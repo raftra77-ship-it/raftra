@@ -1,0 +1,69 @@
+# Monthly SEO + GEO audits, triggered from outside the API.
+#
+# The API can schedule these itself (ENABLE_MONTHLY_AUDITS), but on Render's free plan that
+# cannot be relied on: the instance spins down after ~15 minutes idle, the APScheduler job
+# store is in memory, and a cron that comes due while the process is gone is never replayed
+# — the job is re-added at boot and the next fire is computed forward, so a missed month
+# waits a month.
+#
+# An inbound request does not have that problem: it WAKES a sleeping instance. So this is
+# the dependable path while the service is on the free plan. It is the same arrangement the
+# Marketing Calendar already uses through /api/schedules/tick.
+#
+# Safe to run alongside ENABLE_MONTHLY_AUDITS: run_monthly_audits goes through the
+# per-workspace single-flight registry, so a workspace already auditing is skipped rather
+# than audited twice.
+#
+# Setup, once:
+#   1. Set SCHEDULER_TICK_SECRET in Render (any long random string).
+#   2. Add the SAME value as a GitHub repository secret named SCHEDULER_TICK_SECRET
+#      (Settings → Secrets and variables → Actions).
+# Without both, the endpoint answers 503 and this job fails loudly rather than silently
+# doing nothing.
+#
+# GitHub's scheduled runners are best-effort and can be delayed by a while. For a monthly
+# job that is fine — being an hour late on the 1st does not matter. Scheduled workflows are
+# also disabled automatically on repositories with no activity for 60 days.
+
+name: Monthly SEO/GEO audits
+
+on:
+  schedule:
+    # 06:00 UTC on the 1st of each month — the same slot the in-process scheduler uses.
+    - cron: '0 6 1 * *'
+  # So it can be run by hand, which is also how to test the wiring without waiting a month.
+  workflow_dispatch:
+
+jobs:
+  run-audits:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger monthly audits
+        env:
+          SCHEDULER_TICK_SECRET: ${{ secrets.SCHEDULER_TICK_SECRET }}
+        run: |
+          if [ -z "$SCHEDULER_TICK_SECRET" ]; then
+            echo "SCHEDULER_TICK_SECRET is not set as a repository secret."
+            echo "Add it under Settings -> Secrets and variables -> Actions,"
+            echo "matching the value set in Render."
+            exit 1
+          fi
+
+          # A free instance takes 30-60s to wake, so the first call can be slow. The
+          # endpoint hands the work to a background task and returns immediately, so this
+          # timeout covers waking up, not the audits themselves.
+          code=$(curl -s -o /tmp/out.json -w '%{http_code}' \
+            --max-time 180 --retry 3 --retry-delay 30 --retry-connrefused \
+            -X POST "https://raftra-api.onrender.com/api/schedules/run-monthly-audits" \
+            -H "X-Scheduler-Secret: $SCHEDULER_TICK_SECRET")
+
+          echo "HTTP $code"
+          cat /tmp/out.json || true
+          echo
+
+          case "$code" in
+            200) echo "Audits started. Progress appears per workspace in the agent activity feed." ;;
+            503) echo "The API says SCHEDULER_TICK_SECRET is not set on its side (Render)."; exit 1 ;;
+            403) echo "The API rejected the secret. The Render value and the GitHub secret differ."; exit 1 ;;
+            *)   echo "Unexpected response."; exit 1 ;;
+          esac

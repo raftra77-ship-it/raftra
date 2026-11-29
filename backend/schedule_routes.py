@@ -387,6 +387,46 @@ def tick(background_tasks: BackgroundTasks,
     return {"status": "success", "started": started, "count": len(started)}
 
 
+@router.post("/schedules/run-monthly-audits")
+def run_monthly_audits_now(background_tasks: BackgroundTasks,
+                           x_scheduler_secret: str = Header(default="")):
+    """Run the monthly SEO + GEO audits, triggered from outside this process.
+
+    The in-process scheduler (ENABLE_MONTHLY_AUDITS) fires at 06:00 UTC on the 1st, but on
+    Render's free plan it cannot be relied on: the instance spins down after ~15 minutes
+    idle, the job store is in memory, and a cron that comes due while the process is gone
+    is never replayed - APScheduler re-adds the job at boot and computes the next fire
+    forward, so a missed month waits a month.
+
+    An inbound request does not have that problem: it WAKES a sleeping instance. So the
+    reliable arrangement on the free plan is an external cron calling this - the same shape
+    as /schedules/tick, which already drives Marketing Calendar runs for the same reason.
+
+    Safe to have both this and the in-process scheduler enabled. run_monthly_audits goes
+    through the per-workspace single-flight registry (core.agent_status.is_running), so a
+    workspace already auditing is skipped rather than audited twice.
+
+    Deliberately NOT gated on ENABLE_MONTHLY_AUDITS: this endpoint IS the alternative to
+    that flag for deployments where in-process cron is not dependable. The secret is the
+    gate, and an unset secret disables it outright rather than leaving an open trigger.
+    """
+    secret = os.getenv("SCHEDULER_TICK_SECRET", "")
+    if not secret:
+        raise HTTPException(status_code=503,
+                            detail="SCHEDULER_TICK_SECRET is not set, so scheduled runs are disabled.")
+    if x_scheduler_secret != secret:
+        raise HTTPException(status_code=403, detail="Bad scheduler secret")
+
+    from core.scheduler import run_monthly_audits
+
+    # Returns immediately: a full pass is roughly 100 seconds per workspace, far longer
+    # than any cron runner will hold a connection open.
+    background_tasks.add_task(run_monthly_audits)
+    return {"status": "started",
+            "detail": "Monthly SEO + GEO audits are running in the background. "
+                      "Progress is per workspace in the agent activity feed."}
+
+
 # ------------------------------------------------------- brand events (calendar)
 class EventCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)

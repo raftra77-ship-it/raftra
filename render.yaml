@@ -214,6 +214,16 @@ services:
       # moment a cron is due, that run does not happen and is NOT replayed on restart -
       # the next fire is simply the next scheduled one. Treat these as best-effort
       # until the service moves off the free plan.
+      # Shared secret for the two endpoints an external cron calls:
+      # /api/schedules/tick (Marketing Calendar) and
+      # /api/schedules/run-monthly-audits. Any long random string; the SAME value
+      # goes in the GitHub repository secrets so .github/workflows/monthly-audits.yml
+      # can authenticate. Unset, both endpoints answer 503 and refuse to run rather
+      # than leaving an open trigger - which is the state today, so neither external
+      # path works yet.
+      - key: SCHEDULER_TICK_SECRET
+        sync: false
+
       - key: ENABLE_MONTHLY_AUDITS
         sync: false
       - key: ENABLE_RULE_ENFORCEMENT
