@@ -1875,7 +1875,7 @@ export const WorkspaceCampaign: React.FC<WorkspaceCampaignProps> = ({ workspaceI
         </div>
       )}
 
-      {/* ── 1. performance & action feed (sample data) ── */}
+      {/* ── 1. performance & action feed (live when Meta has delivery, example rows otherwise) ── */}
       <div style={card}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', marginBottom: '4px', flexWrap: 'wrap' }}>
           <h3 style={{ ...sectionTitle, display: 'flex', alignItems: 'center', gap: '9px', marginBottom: 0 }}>
