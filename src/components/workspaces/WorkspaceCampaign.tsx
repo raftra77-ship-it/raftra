@@ -1504,7 +1504,9 @@ export const WorkspaceCampaign: React.FC<WorkspaceCampaignProps> = ({ workspaceI
   const stepColor = (s: string) => (s === 'Completed' ? '#00e676' : s === 'In Progress' || s === 'Generated' ? '#5a8dff' : s === 'Needs approval' ? '#ffae00' : '#8f8f9b');
   const canPublish = approved && platformsReady && confirmed && !published;
 
-  // ── sample performance feed (mock data, kept at top) ──
+  // ── performance & action feed ──
+  // (The old heading here said "sample performance feed (mock data)", which stopped
+  //  being true when the real feed landed directly below it.)
   // Real optimisation feed. The backend has computed this all along - Meta insights run
   // through campaign_optimizer.analyze(), which decides what to scale, rotate or kill from
   // actual spend, ROAS, CTR and frequency, and says "not enough data yet" rather than
@@ -1551,7 +1553,19 @@ export const WorkspaceCampaign: React.FC<WorkspaceCampaignProps> = ({ workspaceI
   const sampleFeed = [
     { id: 'f1', tag: 'Scale (high performance)', icon: CheckCircle2, color: '#00e676', bg: 'rgba(0,230,118,0.08)', bd: 'rgba(0,230,118,0.3)', name: 'Diwali Festive Sale (Meta)', metrics: 'ROAS 4.2×  |  CPA ₹900  |  Spend ₹35,000', rec: 'Running 38% above ROAS target. Scale daily budget +25%.', act: 'Scale Budget +25%' },
     { id: 'f2', tag: 'Rotate creative (fatigue)', icon: AlertTriangle, color: '#ffb74d', bg: 'rgba(255,183,77,0.08)', bd: 'rgba(255,183,77,0.3)', name: 'Summer Apparel Retargeting', metrics: 'Frequency 4.1×  |  CTR 0.8%  |  Skip 74%', rec: 'Frequency hit 4.1× with a high skip rate. Rotate the creative.', act: 'Rotate Creative' },
-    { id: 'f3', tag: 'Kill (CPA limit exceeded)', icon: OctagonX, color: '#ff5252', bg: 'rgba(255,82,82,0.08)', bd: 'rgba(255,82,82,0.3)', name: 'Broad TOF Awareness (Google)', metrics: `CPA ₹3,900 (cap ₹${smart.cpaThreshold})  |  0 conv (24h)`, rec: 'CPA breached your safety threshold. Auto-kill rule triggered.', act: 'Kill Ad Set' },
+    /* Two things were wrong with this row specifically.
+
+       It interpolated smart.cpaThreshold - the user's OWN configured limit - into an
+       otherwise invented row. Mixing a real personalised number into fabricated
+       metrics is what makes fabricated metrics look like yours; the cap is a fixed
+       illustrative figure now.
+
+       And it said "Auto-kill rule triggered", describing something this deployment
+       cannot do: unattended pausing is off (ENABLE_RULE_ENFORCEMENT), so no rule has
+       ever triggered. An example may show the format; it may not assert a capability
+       that is switched off. It now describes what the feed actually does - surface
+       the breach for a person to act on. */
+    { id: 'f3', tag: 'Kill (CPA limit exceeded)', icon: OctagonX, color: '#ff5252', bg: 'rgba(255,82,82,0.08)', bd: 'rgba(255,82,82,0.3)', name: 'Broad TOF Awareness (Google)', metrics: 'CPA ₹3,900 (cap ₹1,500)  |  0 conv (24h)', rec: 'CPA is over the limit set on this campaign, with no conversions. Worth stopping.', act: 'Kill Ad Set' },
     { id: 'f4', tag: 'Pivot (audience saturation)', icon: RefreshCw, color: '#9c7bff', bg: 'rgba(156,123,255,0.08)', bd: 'rgba(156,123,255,0.3)', name: 'State-Level Scale Campaign', metrics: 'MH ROI 1.5×  |  KA ROI 3.8×', rec: 'Regional saturation detected. Reallocate 40% budget to high-ROI zones.', act: 'Reallocate Budget' },
   ];
   const [executed, setExecuted] = useState<string[]>([]);
@@ -1916,8 +1930,18 @@ export const WorkspaceCampaign: React.FC<WorkspaceCampaignProps> = ({ workspaceI
             return (
               <div key={f.id} style={{ padding: '18px', background: f.bg, border: `1px solid ${f.bd}`, borderRadius: '13px', display: 'flex', flexDirection: 'column', gap: '13px', opacity: done ? 0.55 : 1 }}>
                 <div>
-                  <div style={{ fontSize: '12px', fontWeight: 700, color: f.color, display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '7px' }}>
-                    <Icon size={14} color={f.color} /> {f.tag}
+                  {/* EXAMPLE_ROW_NOTE - the chip belongs on the card, not only on the
+                      panel. The SAMPLE pill sits in a header a user scrolls past; what
+                      stays on screen is four cards carrying a campaign name and
+                      specific figures, which read as their own account. Each card now
+                      says what it is wherever it is seen. */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '7px', flexWrap: 'wrap' }}>
+                    <div style={{ fontSize: '12px', fontWeight: 700, color: f.color, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Icon size={14} color={f.color} /> {f.tag}
+                    </div>
+                    <span style={{ fontSize: '9.5px', fontWeight: 800, letterSpacing: '0.06em', textTransform: 'uppercase', padding: '2px 7px', borderRadius: '100px', color: 'var(--text-muted)', background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)' }}>
+                      Example
+                    </span>
                   </div>
                   <div style={{ fontSize: '14px', fontWeight: 600, marginBottom: '4px' }}>{f.name}</div>
                   <div style={{ fontSize: '12px', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)', marginBottom: '8px' }}>{f.metrics}</div>
