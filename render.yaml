@@ -193,6 +193,50 @@ services:
       - key: APIFY_VAULT_TIMEOUT_SECONDS
         sync: false
 
+      # Market Intelligence. None of these were declared here, so a fresh deploy had no way
+      # to know the section needs them. Costs checked 2026-11-30 - re-check before relying
+      # on them.
+      #
+      # Competitor ads. Meta's official Ad Library API (/ads_archive) returns commercial ads
+      # ONLY when ad_reached_countries is an EU/EEA state, because the DSA requires it there;
+      # everywhere else, India included, it is limited to political and issue ads. The Ad
+      # Library *website* shows commercial ads everywhere, the API does not. So:
+      #
+      #   META_AD_LIBRARY_TOKEN  free, and enough on its own IF the competitor runs ads in
+      #                          the EU. Useless for an India-only rival.
+      #   APIFY_TOKEN            the non-EU path, via a third-party collector. Also used by
+      #                          "Import from Meta Ads" above, so one token covers both.
+      #                          The default actor (apify~facebook-ads-scraper, "Facebook Ads
+      #                          Library Scraper") is public and current, and bills per ad:
+      #                          about $0.0058 per ad on the free plan, less at volume.
+      #                          Apify's free plan is $5 of credit a month, no card, expiring
+      #                          monthly - roughly 860 ads, which is ample for competitor
+      #                          monitoring. Access stops when the credit runs out.
+      #
+      # With neither set, core/ad_library.py raises and the vault stays empty. It never
+      # invents ads, and the UI says which source produced the rows it does show.
+      - key: META_AD_LIBRARY_TOKEN
+        sync: false
+      - key: APIFY_META_ADS_ACTOR   # defaults to apify~facebook-ads-scraper
+        sync: false
+
+      # Search interest and creator video references.
+      #
+      #   (nothing)        pytrends is in requirements.txt, so Google Trends scores work with
+      #                    no key at all. Verified returning real scores for IN.
+      #   SERPAPI_KEY      optional paid alternative, tried first when set. Only worth it if
+      #                    pytrends starts getting rate-limited.
+      #   YOUTUBE_API_KEY  YouTube Data API v3, free. Without it a report still has search
+      #                    interest; the creator-video section is simply absent. Each report
+      #                    spends two search.list calls (100 units each) plus one videos.list
+      #                    (1 unit), and the default allowance is 10,000 units/day with
+      #                    search.list separately capped at 100 calls/day - both of which
+      #                    work out to about 50 reports a day.
+      - key: SERPAPI_KEY
+        sync: false
+      - key: YOUTUBE_API_KEY
+        sync: false
+
       # Unattended jobs. All default off except the intel syncs, because each one acts
       # on a customer's data or spend without anyone present, so enabling them is a
       # decision per deployment rather than a default.
