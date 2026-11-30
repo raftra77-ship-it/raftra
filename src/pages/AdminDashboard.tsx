@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Users2, CreditCard, Cpu, ShieldAlert, RefreshCw } from 'lucide-react';
+import { Users2, CreditCard, Cpu, ShieldAlert, RefreshCw, Tag } from 'lucide-react';
+import { SPECIALIST_PACKAGES } from '../data/specialistPackages';
 import '../App.css';
 
 /* Admin console.
@@ -11,6 +12,26 @@ import '../App.css';
 
    Everything here is read from /api/admin and /api/payouts, and all of it requires the admin
    role, which is granted only with backend/scripts/grant_admin.py. */
+
+/* These requests carry the token themselves.
+
+   main.tsx patches window.fetch to attach it, but installs that patch inside a
+   useEffect on AuthInterceptor - and React runs a child's effects before its
+   parent's. So every request this page fired on mount left before the patch
+   existed: /api/admin/me came back 401, the page concluded the user was signed
+   out, and nothing retried. The console was unreachable on a fresh load while
+   the session was perfectly valid, and reachable only if something re-fetched
+   later. App.tsx never hit this because it has always passed the header
+   explicitly, which is all this does.
+
+   Fixed here rather than by moving the patch earlier in main.tsx, because that
+   would start attaching the token to requests that currently go out without one
+   - including public endpoints - and this page is the only mount-time caller
+   that depends on it. */
+const authHeaders = (extra?: Record<string, string>): Record<string, string> => {
+  const token = localStorage.getItem('token');
+  return { ...(extra || {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+};
 
 const readJson = async (r: Response) => {
   const d = await r.json().catch(() => ({}));
@@ -31,7 +52,7 @@ export function AdminDashboard() {
   const [access, setAccess] = useState<'loading' | 'signed_out' | 'denied' | 'ok'>('loading');
 
   useEffect(() => {
-    fetch('/api/admin/me')
+    fetch('/api/admin/me', { headers: authHeaders() })
       .then(async r => {
         if (r.status === 401) return setAccess('signed_out');
         const d = await r.json().catch(() => ({}));
@@ -80,6 +101,16 @@ export function AdminDashboard() {
               <PayoutDesk />
             </div>
             <div style={{ ...panel, marginTop: '24px' }}>
+              <h2 style={{ fontSize: '18px', margin: '0 0 6px', fontFamily: 'var(--font-heading)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Tag size={18} color="#8B85FF" /> Specialist package prices
+              </h2>
+              <p style={{ margin: '0 0 16px', fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+                What prospects are quoted in Social Hub. Saving takes effect on the next page
+                load &mdash; no deploy. Clearing an override puts the built-in figure back.
+              </p>
+              <SpecialistPrices />
+            </div>
+            <div style={{ ...panel, marginTop: '24px' }}>
               <h2 style={{ fontSize: '18px', margin: '0 0 16px', fontFamily: 'var(--font-heading)', display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <Users2 size={18} /> Registered users
               </h2>
@@ -94,7 +125,7 @@ export function AdminDashboard() {
 
 function Summary() {
   const [data, setData] = useState<any>(null);
-  useEffect(() => { fetch('/api/admin/summary').then(readJson).then(setData).catch(() => setData(null)); }, []);
+  useEffect(() => { fetch('/api/admin/summary', { headers: authHeaders() }).then(readJson).then(setData).catch(() => setData(null)); }, []);
   if (!data) return null;
   const sum = (o: Record<string, number> = {}) => Object.values(o).reduce((a, b) => a + b, 0);
   const tiles = [
@@ -131,7 +162,7 @@ function PayoutDesk() {
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    fetch('/api/payouts/admin/all').then(readJson)
+    fetch('/api/payouts/admin/all', { headers: authHeaders() }).then(readJson)
       .then(d => { setPayouts(Array.isArray(d) ? d : []); setError(null); })
       .catch(e => setError(e.message))
       .finally(() => setLoading(false));
@@ -154,7 +185,7 @@ function PayoutDesk() {
     }
     setBusy(p.id);
     try {
-      await fetch(`/api/payouts/${p.id}/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(readJson);
+      await fetch(`/api/payouts/${p.id}/${action}`, { method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) }).then(readJson);
       load();
     } catch (e: any) {
       setError(e.message);
@@ -248,7 +279,7 @@ function PayoutDesk() {
 function UserList() {
   const [users, setUsers] = useState<any[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { fetch('/api/admin/users').then(readJson).then(d => setUsers(Array.isArray(d) ? d : [])).catch(e => setError(e.message)); }, []);
+  useEffect(() => { fetch('/api/admin/users', { headers: authHeaders() }).then(readJson).then(d => setUsers(Array.isArray(d) ? d : [])).catch(e => setError(e.message)); }, []);
   if (error) return <div style={{ color: '#ff6b7a', fontSize: '13px' }}>{error}</div>;
   if (!users) return <div style={{ color: 'var(--text-secondary)', fontSize: '13px' }}>Loading users…</div>;
   if (users.length === 0) return <div style={{ color: 'var(--text-secondary)', fontSize: '13px' }}>No registered users.</div>;
@@ -273,6 +304,191 @@ function UserList() {
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+/* Price editor for the Social Hub packages.
+
+   The API for this already existed - PUT and DELETE /api/admin/specialist-packages/{slug}
+   - with nothing calling them, so changing a quoted price meant hand-rolling a request
+   with an admin cookie. Hence this.
+
+   Two values per package, because the page uses them for different things: price_label is
+   the string a customer reads ("Starting from Rs 25,000/month"), and base_price is the
+   number attached to the enquiry that reaches the inbox. A label alone is allowed - the
+   card then falls back to the built-in number - so base_price may be blank.
+
+   Deliberately only the five slugs in SPECIALIST_PACKAGES: the backend accepts any string,
+   and a free-text slug box would let an admin create an override no card reads and then
+   wonder why the price never changed. */
+function SpecialistPrices() {
+  type Override = { price_label: string; base_price: number | null };
+  const [overrides, setOverrides] = useState<Record<string, Override> | null>(null);
+  const [draft, setDraft] = useState<Record<string, { label: string; base: string }>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+
+  /* Read through the same public endpoint the Social Hub card reads, not an admin-only
+     one, so this screen cannot show a price the page would not show. */
+  const load = useCallback(() => {
+    fetch('/api/deals/specialist-packages')
+      .then(readJson)
+      .then(d => {
+        const map: Record<string, Override> = {};
+        for (const p of Array.isArray(d.packages) ? d.packages : []) {
+          if (p && p.slug) map[p.slug] = { price_label: p.price_label, base_price: p.base_price ?? null };
+        }
+        setOverrides(map);
+        setDraft({});
+      })
+      .catch(e => { setError(e.message); setOverrides({}); });
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const save = async (slug: string) => {
+    const pkg = SPECIALIST_PACKAGES.find(p => p.slug === slug);
+    if (!pkg || !overrides) return;
+    const live = overrides[slug];
+    const d = draft[slug] || {
+      label: live?.price_label ?? pkg.defaultPriceLabel,
+      base: live?.base_price != null ? String(live.base_price) : String(pkg.defaultBasePrice),
+    };
+    const label = d.label.trim();
+    if (!label) { setError('The quoted price cannot be empty.'); return; }
+    /* Checked here rather than sent: the API types base_price as an int, so a non-numeric
+       entry comes back as a 422 whose body says nothing an admin can act on. */
+    const baseRaw = d.base.trim();
+    if (baseRaw && !/^[0-9]+$/.test(baseRaw)) {
+      setError('Base price must be a whole number of rupees, or blank.');
+      return;
+    }
+    setBusy(slug); setError(null); setNote(null);
+    try {
+      await fetch(`/api/admin/specialist-packages/${encodeURIComponent(slug)}`, {
+        method: 'PUT',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ price_label: label, base_price: baseRaw ? Number(baseRaw) : null }),
+      }).then(readJson);
+      setNote(`${pkg.title}: prospects now see "${label}".`);
+      load();
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const clear = async (slug: string) => {
+    const pkg = SPECIALIST_PACKAGES.find(p => p.slug === slug);
+    if (!pkg) return;
+    setBusy(slug); setError(null); setNote(null);
+    try {
+      await fetch(`/api/admin/specialist-packages/${encodeURIComponent(slug)}`, { method: 'DELETE', headers: authHeaders() })
+        .then(readJson);
+      setNote(`${pkg.title}: back to the built-in ${pkg.defaultPriceLabel}.`);
+      load();
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (overrides === null) {
+    return <div style={{ color: 'var(--text-secondary)', fontSize: '13px' }}>Loading prices&hellip;</div>;
+  }
+
+  const field = {
+    width: '100%', boxSizing: 'border-box' as const, background: 'rgba(255,255,255,0.04)',
+    border: '1px solid var(--border)', borderRadius: '8px', padding: '7px 9px',
+    color: '#fff', fontSize: '12.5px',
+  };
+  const btn = {
+    padding: '7px 12px', borderRadius: '8px', border: '1px solid var(--border)',
+    fontSize: '12px', cursor: 'pointer', color: '#fff', whiteSpace: 'nowrap' as const,
+  };
+
+  return (
+    <div>
+      {error && <div style={{ color: '#ff6b7a', fontSize: '12.5px', marginBottom: '10px' }}>{error}</div>}
+      {note && <div style={{ color: '#00E676', fontSize: '12.5px', marginBottom: '10px' }}>{note}</div>}
+
+      <div style={{ overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+          <thead>
+            <tr style={{ color: 'var(--text-secondary)', textAlign: 'left', borderBottom: '1px solid var(--border)' }}>
+              <th style={{ padding: '8px', minWidth: '150px' }}>Package</th>
+              <th style={{ padding: '8px', minWidth: '210px' }}>Quoted price</th>
+              <th style={{ padding: '8px', minWidth: '110px' }}>Base (&#8377;)</th>
+              <th style={{ padding: '8px' }}>Source</th>
+              <th style={{ padding: '8px' }}></th>
+            </tr>
+          </thead>
+          <tbody>
+            {SPECIALIST_PACKAGES.map(pkg => {
+              const live = overrides[pkg.slug];
+              const isOverride = !!live;
+              const d = draft[pkg.slug] || {
+                label: live?.price_label ?? pkg.defaultPriceLabel,
+                base: live?.base_price != null ? String(live.base_price) : String(pkg.defaultBasePrice),
+              };
+              const dirty = !!draft[pkg.slug];
+              const working = busy === pkg.slug;
+              return (
+                <tr key={pkg.slug} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
+                  <td style={{ padding: '8px', verticalAlign: 'top' }}>
+                    <div style={{ fontWeight: 600 }}>{pkg.title}</div>
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>{pkg.slug}</div>
+                  </td>
+                  <td style={{ padding: '8px', verticalAlign: 'top' }}>
+                    <input
+                      style={field} value={d.label} disabled={working}
+                      onChange={e => setDraft(s => ({ ...s, [pkg.slug]: { ...d, label: e.target.value } }))} />
+                  </td>
+                  <td style={{ padding: '8px', verticalAlign: 'top' }}>
+                    <input
+                      style={field} value={d.base} disabled={working} inputMode="numeric"
+                      placeholder="blank = none"
+                      onChange={e => setDraft(s => ({ ...s, [pkg.slug]: { ...d, base: e.target.value } }))} />
+                  </td>
+                  <td style={{ padding: '8px', verticalAlign: 'top', color: isOverride ? '#8B85FF' : 'var(--text-muted)', fontSize: '12px' }}>
+                    {isOverride ? 'Admin-set' : 'Built-in'}
+                    {!isOverride && (
+                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{pkg.defaultPriceLabel}</div>
+                    )}
+                  </td>
+                  <td style={{ padding: '8px', verticalAlign: 'top' }}>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <button
+                        onClick={() => save(pkg.slug)} disabled={working || !dirty}
+                        title={dirty ? 'Save this price' : 'Change a value first'}
+                        style={{ ...btn, background: dirty ? 'rgba(90,82,255,0.3)' : 'transparent', opacity: working || !dirty ? 0.5 : 1 }}>
+                        {working ? 'Saving…' : 'Save'}
+                      </button>
+                      {isOverride && (
+                        <button
+                          onClick={() => clear(pkg.slug)} disabled={working}
+                          title="Remove the override and use the built-in price"
+                          style={{ ...btn, background: 'transparent', opacity: working ? 0.5 : 1 }}>
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <button
+        onClick={load}
+        style={{ ...btn, background: 'transparent', marginTop: '12px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+        <RefreshCw size={13} /> Reload
+      </button>
     </div>
   );
 }

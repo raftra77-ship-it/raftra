@@ -5,6 +5,20 @@ import {
   Bot, DollarSign, Clock, ChevronRight, Send
 } from 'lucide-react';
 import { GlowButton } from '../GlowButton';
+import { SPECIALIST_PACKAGES, type SpecialistPackage } from '../../data/specialistPackages';
+
+/* The quoted prices moved to src/data/specialistPackages.ts.
+
+   They were literals in the cards below, which meant the admin price editor could not
+   show what it was about to replace without hardcoding the same figures a second time -
+   and two copies of a price drift, leaving one screen stating a number as fact that the
+   other had already changed. Looked up by slug, so there is one place to change.
+
+   Everything else about a package stays in the card: the icon is a component and the
+   feature list is copy, neither of which belongs in a data file or a database. */
+const PKG: Record<string, SpecialistPackage> = Object.fromEntries(
+  SPECIALIST_PACKAGES.map(p => [p.slug, p]),
+);
 
 export interface SocialPostItem {
   id: string;
@@ -79,8 +93,8 @@ export const WorkspaceSocial: React.FC<WorkspaceSocialProps> = () => {
     {
       id: 'social',
       title: 'Social Media Manager',
-      price: 'Starting from ₹25,000/month',
-      basePrice: 25000,
+      price: PKG.social.defaultPriceLabel,
+      basePrice: PKG.social.defaultBasePrice,
       icon: Share2Icon,
       color: '#7C75FF',
       automates: [
@@ -103,8 +117,8 @@ export const WorkspaceSocial: React.FC<WorkspaceSocialProps> = () => {
     {
       id: 'seo',
       title: 'SEO & GEO Specialist',
-      price: 'Starting from ₹20,000/month',
-      basePrice: 20000,
+      price: PKG.seo.defaultPriceLabel,
+      basePrice: PKG.seo.defaultBasePrice,
       icon: Search,
       color: '#00E676',
       automates: [
@@ -130,8 +144,8 @@ export const WorkspaceSocial: React.FC<WorkspaceSocialProps> = () => {
     {
       id: 'paid_ads',
       title: 'Paid Ads Specialist',
-      price: 'Starting from ₹20,000/month',
-      basePrice: 20000,
+      price: PKG.paid_ads.defaultPriceLabel,
+      basePrice: PKG.paid_ads.defaultBasePrice,
       icon: TrendingUp,
       color: '#FFBD2E',
       automates: [
@@ -154,8 +168,8 @@ export const WorkspaceSocial: React.FC<WorkspaceSocialProps> = () => {
     {
       id: 'influencer',
       title: 'Influencer Campaign Manager',
-      price: 'Starting from ₹20,000/month',
-      basePrice: 20000,
+      price: PKG.influencer.defaultPriceLabel,
+      basePrice: PKG.influencer.defaultBasePrice,
       icon: Users,
       color: '#FF5296',
       automates: [
@@ -175,8 +189,8 @@ export const WorkspaceSocial: React.FC<WorkspaceSocialProps> = () => {
     {
       id: 'cro',
       title: 'CRO Specialist',
-      price: 'Starting from ₹20,000/project',
-      basePrice: 20000,
+      price: PKG.cro.defaultPriceLabel,
+      basePrice: PKG.cro.defaultBasePrice,
       icon: Activity,
       color: '#EE82EE',
       automates: [
