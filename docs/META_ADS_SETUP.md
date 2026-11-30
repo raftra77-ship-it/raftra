@@ -138,7 +138,9 @@ is a snapshot.
 
 Note the domain mismatch worth resolving first: the policy URLs point at
 `raftra-nine.vercel.app`, while `render.yaml` documents `FRONTEND_URL = https://raftra.vercel.app`.
-Whichever is real should be the one in `app_domains`, the policy URLs and `website_url`.
+Both domains resolve and both serve the policy pages (checked 2026-11-30), so this is a
+consistency choice rather than a blocker — pick one as canonical and use it for
+`app_domains`, the policy URLs and `website_url`.
 
 ### Unverified, and worth checking before you submit
 
