@@ -1418,10 +1418,32 @@ export const WorkspaceCreative: React.FC<WorkspaceCreativeProps> = ({
        be refused. Passing a promise lets the call start inside the gesture and settle
        afterwards. Chrome supports this; Safari and Firefox do not, hence the fallback. */
     let copied = false;
+    /* CLIPBOARD_HANG_GUARD - the await below has to be able to give up.
+
+       navigator.clipboard.write, handed a PROMISE of a blob, can simply never settle in
+       Chrome: it neither resolves nor rejects. Without the race this whole handler then
+       stops at that await forever - the SVG download below never runs and no toast ever
+       appears, so the button opens Figma and then does nothing at all. The catch was
+       written for a REJECTION (Safari and Firefox refuse this shape outright) and a hang
+       is not a rejection, so it never reached the fallback.
+
+       Measured in Chrome against a real click: Figma opened, then nothing - no file, no
+       message - while a direct test of the same call sat unsettled past a four-second
+       timeout. It only looked fine in a preview browser that blocks popups, because
+       blocking window.open keeps focus on the page and the write settles.
+
+       2.5s is well past a clipboard write that is going to work, and short enough that a
+       user who sees Figma open is not left staring at nothing. On timeout `copied` stays
+       false and the download below carries the design instead, which is exactly what the
+       Safari/Firefox path already does. */
     try {
       const svgBlob = buildEditorSvg().then(
         (svg) => new Blob([svg], { type: 'text/plain' }));
-      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': svgBlob })]);
+      await Promise.race([
+        navigator.clipboard.write([new ClipboardItem({ 'text/plain': svgBlob })]),
+        new Promise((_, reject) => setTimeout(
+          () => reject(new Error('clipboard write did not settle')), 2500)),
+      ]);
       copied = true;
     } catch {
       copied = false;   // fall through to the download below
