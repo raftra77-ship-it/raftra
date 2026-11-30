@@ -10,8 +10,18 @@ Capabilities:
 Requires (founder, one-time, at developers.facebook.com):
   - A Meta app with the Marketing API product → META_APP_ID + META_APP_SECRET.
   - OAuth redirect URI registered: {BACKEND_URL}/api/connectors/meta/callback
-  - In Development mode this works immediately for the app admin's own ad account;
-    App Review (ads_management) is only needed to let other users connect.
+  - App Mode must be LIVE, not Development. These are two separate gates and this
+    comment used to conflate them:
+      * Development -> Live is a toggle in the app dashboard and needs no App
+        Review. Until it is flipped, Meta rejects the ad CREATIVE with error
+        1885183 ("ads creative post was created by an app that is in development
+        mode") for EVERY ad account - the app admin's own included. This comment
+        previously claimed Development mode worked for the admin's own account.
+        It does not: publish_campaign succeeds, then create_ad fails on the
+        creative, which is why the failure looks like it comes from nowhere.
+      * App Review for ads_management (renamed "Full access" in 2026, formerly
+        "Advanced access") is the later gate, and only governs letting OTHER
+        people connect their own ad accounts.
 
 Every write here creates PAUSED objects. Activation is always a separate,
 deliberate call (set_campaign_status), because an ACTIVE object spends money.
@@ -129,6 +139,27 @@ def _auth(token: str) -> dict:
     return params
 
 
+# Meta sometimes names a cause without naming the fix, and the raw string reaches the
+# user as-is. 1885183 is the clearest case: "development mode" is accurate, and
+# actionable only if you already know the app HAS a mode and where to change it.
+# Keyed by Meta's number; the text that follows is ours.
+_KNOWN_CAUSES = {
+    1885183: (
+        "Your Meta app is in Development mode, so Meta refused the ad creative. "
+        "This blocks every ad account, including your own, and it is NOT the App "
+        "Review step. Fix it at developers.facebook.com -> your app -> App Mode, "
+        "and switch Development to Live; no review is needed for that. Then "
+        "publish again. App Review for ads_management is a separate, later step, "
+        "needed only so other people can connect their own ad accounts."
+    ),
+    294: (
+        "This app is not allow-listed for the Marketing API with ads_management. "
+        "Add the Marketing API product to the app, then request access to "
+        "ads_management."
+    ),
+}
+
+
 def _check(resp, what: str):
     """Raise MetaError with Meta's own wording, or return the parsed body."""
     try:
@@ -142,11 +173,17 @@ def _check(resp, what: str):
 
     err = body.get("error") or {}
     detail = err.get("error_user_msg") or err.get("message") or resp.text[:300]
+    code, subcode = err.get("code"), err.get("error_subcode")
+    # Meta reports these numbers in `code` on some endpoints and `error_subcode` on
+    # others, so both slots are checked rather than guessing which one this was.
+    hint = _KNOWN_CAUSES.get(subcode) or _KNOWN_CAUSES.get(code)
+    if hint:
+        detail = f"{detail} - {hint}"
     raise MetaError(
         f"{what}: {detail}",
         title=err.get("error_user_title"),
-        code=err.get("code"),
-        subcode=err.get("error_subcode"),
+        code=code,
+        subcode=subcode,
         fbtrace_id=err.get("fbtrace_id"),
         status=resp.status_code,
         blame=(err.get("error_data") or {}).get("blame_field_specs"),

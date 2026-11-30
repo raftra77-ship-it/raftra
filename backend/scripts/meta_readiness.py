@@ -132,7 +132,10 @@ async def main():
     - whether the app is in Development or Live mode
     - whether Advanced Access for ads_management has passed App Review
   In Development mode the scopes above are granted to anyone holding a role on the app,
-  which is why they read PASS here while an external customer would still be refused.
+  which is why they read PASS here. PASS is not enough to publish: while the app is in
+  Development mode Meta rejects the ad creative with error 1885183, for EVERY ad account
+  including your own. Flip App Mode to Live first - that needs no App Review. App Review
+  for ads_management is the separate later gate, for letting OTHER people connect.
   Check both at: https://developers.facebook.com/apps/%s/app-review/permissions/
 """ % app_id)
     return 0
