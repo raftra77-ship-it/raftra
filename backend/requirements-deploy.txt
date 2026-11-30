@@ -58,3 +58,10 @@ scikit-learn
 # Free Google Trends fallback for the market-trend radar (core/market_trends). Only used
 # when SERPAPI_KEY is unset; without either, a trend sync records an honest failure.
 pytrends
+
+# Hugging Face image generation (image_providers.HFFluxSchnellProvider), which routes
+# through huggingface_hub rather than a hand-written provider URL. It is only a
+# transitive dependency of sentence-transformers in requirements.txt, and this slim
+# deploy file deliberately leaves that family out - so without this line the provider
+# raises on import in production and every generation drops to the keyless floor.
+huggingface_hub

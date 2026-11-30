@@ -1,5 +1,7 @@
+import asyncio
 import base64
 import httpx
+import io
 import os
 import random
 from .base import ImageProvider, ImageProviderError
@@ -208,63 +210,66 @@ class HFFluxSchnellProvider(ImageProvider):
                 "Providers' permission at huggingface.co/settings/tokens.")
 
         width, height = dimensions_for(aspect_ratio)
-        # OpenAI-compatible image endpoint. The older /models/{id} "inputs"+"parameters"
-        # shape is dead for FLUX: /hf-inference/ answers 410 (deprecated for this model),
-        # and /{provider}/models/{id} 404s. Verified working against nscale and together;
-        # fal-ai rejects this shape, which is why a backend is pinned rather than
-        # auto-routed. HF_INFERENCE_BACKEND overrides.
-        backend = os.getenv("HF_INFERENCE_BACKEND", "nscale").strip()
-        url = f"https://router.huggingface.co/{backend}/v1/images/generations"
-        payload = {
-            "model": self.MODEL,
-            "prompt": prompt,
-            "response_format": "b64_json",
-            "width": width,
-            "height": height,
-            # schnell is a distilled 4-step model; more steps cost time without gain.
-            "num_inference_steps": int(kwargs.get("steps", 4)),
-            "negative_prompt": kwargs.get("negative_prompt", DEFAULT_NEGATIVE_PROMPT),
-        }
-        # Only when the caller supplied one: omitting it lets the service randomise, which is
-        # what Regenerate needs.
-        if kwargs.get("seed"):
-            payload["seed"] = int(kwargs["seed"])
-        async with httpx.AsyncClient(timeout=120) as client:
-            r = await client.post(url, headers={"Authorization": f"Bearer {api_key}"},
-                                  json=payload)
-
-        if r.status_code == 503:
-            # Serverless models cold-start; the caller decides whether to retry.
-            raise ImageProviderError(
-                "The Hugging Face model is still loading (cold start). Try again in a moment.")
-        if r.status_code != 200:
-            raise ImageProviderError(
-                f"Hugging Face inference returned {r.status_code}: {r.text[:300]}")
-
-        content_type = (r.headers.get("content-type") or "").lower()
-        if content_type.startswith("image/"):
-            encoded = base64.b64encode(r.content).decode()
-            return f"data:{content_type.split(';')[0]};base64,{encoded}"
-
-        # Some providers answer with JSON carrying base64 instead of raw bytes.
+        # Routed by huggingface_hub rather than by a URL written out here.
+        #
+        # This used to POST to https://router.huggingface.co/{backend}/v1/images/generations
+        # with backend pinned to "nscale". Hugging Face has since delisted nscale and stopped
+        # serving provider-prefixed paths, so every call came back
+        #   400 "Direct requests to /nscale are no longer supported. Use /v1/chat/completions
+        #        for chat models."
+        # which reads like a bug in this file rather than a dead provider, and sent whoever
+        # hit it looking in the wrong place.
+        #
+        # Checked against HF's own model API: FLUX.1-schnell is served by fal-ai and
+        # wavespeed now, nscale is not in the mapping at all, and the OpenAI-compatible
+        # /v1/images/generations path answers "Model not supported by provider" for both of
+        # the live ones. The real endpoint is provider-native - for fal-ai that is
+        # router.huggingface.co/fal-ai/fal-ai/flux/schnell - and each provider wants its own
+        # payload shape.
+        #
+        # Hand-writing that shape is what rotted the first time, so the client builds it.
+        # provider="auto" picks a live provider, which means the next delisting resolves
+        # itself instead of turning into another misleading 400.
+        #
+        # HF_INFERENCE_PROVIDER pins one if auto ever chooses badly. HF_INFERENCE_BACKEND,
+        # which named the dead nscale path, is gone: it cannot be made to mean anything now.
         try:
-            data = r.json()
-        except Exception:
+            from huggingface_hub import InferenceClient
+        except ImportError:
             raise ImageProviderError(
-                f"Hugging Face returned an unexpected content-type: {content_type!r}")
-        # OpenAI-compatible shape: {"data": [{"b64_json": ...}]} or {"data":[{"url": ...}]}
-        entries = data.get("data") if isinstance(data, dict) else None
-        if isinstance(entries, list) and entries:
-            first = entries[0] or {}
-            if first.get("b64_json"):
-                return f"data:image/png;base64,{first['b64_json']}"
-            if first.get("url"):
-                return first["url"]
-        # Older/simple shapes some providers still return.
-        for key in ("image", "b64_json", "image_base64"):
-            if isinstance(data, dict) and data.get(key):
-                return f"data:image/png;base64,{data[key]}"
-        raise ImageProviderError(f"Hugging Face response contained no image: {str(data)[:300]}")
+                "huggingface_hub is not installed, so the Hugging Face image provider "
+                "cannot run. It is listed in requirements-deploy.txt - reinstall "
+                "dependencies, or configure a different image provider.")
+
+        provider = (os.getenv("HF_INFERENCE_PROVIDER") or "auto").strip() or "auto"
+        steps = int(kwargs.get("steps", 4))   # schnell is distilled to 4; more costs time
+        negative = kwargs.get("negative_prompt", DEFAULT_NEGATIVE_PROMPT)
+        # Only when the caller supplied one: omitting it lets the service randomise, which
+        # is what Regenerate needs.
+        seed = int(kwargs["seed"]) if kwargs.get("seed") else None
+
+        def _generate():
+            client = InferenceClient(api_key=api_key, provider=provider, timeout=120)
+            extra = {"seed": seed} if seed is not None else {}
+            return client.text_to_image(
+                prompt, model=self.MODEL, width=width, height=height,
+                num_inference_steps=steps, negative_prompt=negative, **extra)
+
+        try:
+            # InferenceClient is synchronous and this runs inside async request handlers.
+            image = await asyncio.to_thread(_generate)
+        except Exception as e:
+            # The provider's own text is passed through on purpose. A depleted account
+            # answers 402 "Purchase pre-paid credits", and router.exhausted_reason() matches
+            # on "402"/"credit" to stop retrying this provider for a cooldown - which only
+            # works if that wording survives.
+            raise ImageProviderError(f"Hugging Face image generation failed: {e}") from e
+
+        # text_to_image returns a PIL image; every caller here expects a data URL, the same
+        # shape NanoBananaProvider produces.
+        buf = io.BytesIO()
+        image.save(buf, format="PNG")
+        return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
 # These providers are not implemented yet. They raise rather than return a fake
 # "https://mock.url/..." string, which would otherwise be saved as a real ad image_url.
