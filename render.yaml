@@ -237,6 +237,42 @@ services:
       - key: YOUTUBE_API_KEY
         sync: false
 
+      # Creative Studio. Checked 2026-11-30: every one of these is optional, and the
+      # studio works with none of them because both floors are keyless.
+      #
+      # Images. The chain is nano_banana (Gemini 2.5 Flash Image) -> hf_flux -> gpt_image
+      # -> flux_schnell, best first, defined in agents/creative_nodes/router.py.
+      # flux_schnell is Pollinations, keyless, and the floor rather than a choice: heavily
+      # compressed, and it rate-limits anonymous callers. So when the Gemini quota runs out
+      # the output quality drops, and the only thing that prevents that is another
+      # configured provider.
+      #
+      #   OPENROUTER_API_KEY  the backup for the TEXT calls (strategy, copy, the
+      #                       art-director prompt) when Gemini refuses. Without it those
+      #                       calls simply fail.
+      #   IMAGE_PROVIDER      pins one provider and skips the chain. Only for debugging -
+      #                       pinning an exhausted provider makes every generation fail.
+      #
+      # Video. VIDEO_PROVIDER picks the source and defaults to kenburns:
+      #
+      #   kenburns  pan/zoom over the still we generated. Needs ffmpeg, no key, and is
+      #             always on-prompt. This is not AI video - there is no text-to-video
+      #             model in the pipeline, and Seedance/Kling/Veo all raise.
+      #   stock     keyword-matched footage, needs PIXABAY_API_KEY or PEXELS_API_KEY
+      #             (both free). Real motion, topically close, but generic - not your
+      #             product.
+      #   sample    public test clips (Big Buck Bunny, Jellyfish, Sintel). Needs nothing,
+      #             matches nothing. Do not set this in production.
+      #
+      # The generation path tries kenburns, then stock, then sample, and tells the user in
+      # the activity feed when it has fallen back to a clip unrelated to the ad.
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: PIXABAY_API_KEY
+        sync: false
+      - key: PEXELS_API_KEY
+        sync: false
+
       # Unattended jobs. All default off except the intel syncs, because each one acts
       # on a customer's data or spend without anyone present, so enabling them is a
       # decision per deployment rather than a default.

@@ -610,9 +610,27 @@ async def media_generation_node(state: GenerationState) -> GenerationState:
                 "or add PIXABAY_API_KEY for content-matched footage.", "completed")
 
     if is_audio:
-        await manager.broadcast_agent_log("Voice Agent", "Compiling text-to-speech audio outline...", "running")
-        state["audio_url"] = "https://actions.google.com/sounds/v1/alarms/digital_watch_alarm_long.ogg"
-        await manager.broadcast_agent_log("Voice Agent", "Mock Audio generated.", "completed")
+        # No voiceover, and no pretending otherwise.
+        #
+        # This block used to say "Compiling text-to-speech audio outline..." and then set
+        # audio_url to a Google sound-library clip of a DIGITAL WATCH ALARM - the same URL
+        # for every ad ever generated. There is no text-to-speech anywhere in the
+        # pipeline, so the progress line described work that never happened, and the alarm
+        # was persisted onto the asset row (models.AdAsset.audio_url) and returned to the
+        # client as audioUrl.
+        #
+        # Nothing renders audioUrl today, so no user has heard it - which is exactly why
+        # it survived. A stored field that is wrong but unread is a trap for whoever wires
+        # up playback later and has no reason to doubt it.
+        #
+        # Left empty rather than removed: the column is nullable, "" is already the
+        # initial value set when the state is built, and a real provider slots in here.
+        state["audio_url"] = ""
+        await manager.broadcast_agent_log(
+            "Voice Agent",
+            "No voiceover or music - Raftra does not generate audio yet, so the video is "
+            "silent. Add your own track in the editor, or hire a creator for a voiceover.",
+            "completed")
         
     state["status"] = "completed"
     await manager.broadcast_agent_log("System", "Generation Pipeline Complete.", "completed")
