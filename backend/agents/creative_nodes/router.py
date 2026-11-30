@@ -68,6 +68,15 @@ _HARD_REFUSAL = ("402", "429", "quota", "credit", "billing", "payment required",
 
 def is_hard_refusal(error_text: str) -> bool:
     low = (error_text or "").lower()
+    # A free-tier rate limit is not exhaustion, and must not trigger the cooldown.
+    #
+    # Pollinations answers 402 FREE_LIMIT when it has served an image to this IP in the
+    # last 45 seconds. "402" is in _HARD_REFUSAL, so that eight-second wait used to put
+    # the only keyless provider out of action for the full 15-minute cooldown - and since
+    # it is the floor of the chain, a single burst of generations disabled image output
+    # entirely, with an error blaming configuration.
+    if "free_limit" in low or "every 45 seconds" in low or "retry after" in low:
+        return False
     return any(k in low for k in _HARD_REFUSAL)
 
 

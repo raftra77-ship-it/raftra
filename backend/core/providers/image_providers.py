@@ -4,6 +4,7 @@ import httpx
 import io
 import os
 import random
+import re
 from .base import ImageProvider, ImageProviderError
 
 
@@ -90,6 +91,28 @@ _POLLINATIONS_WARM_TIMEOUT = float(os.getenv("POLLINATIONS_WARM_TIMEOUT_SEC", "4
 _POLLINATIONS_ATTEMPTS = int(os.getenv("POLLINATIONS_ATTEMPTS", "2"))
 
 
+# How long Pollinations says to wait, when a 402 is its free per-IP rate limit.
+# Returns None when the 402 is anything else, so a genuine refusal is not slept on.
+_FREE_LIMIT_MAX_WAIT = float(os.getenv("POLLINATIONS_MAX_WAIT_SEC", "50"))
+
+
+def _free_limit_wait(resp):
+    if resp.status_code != 402:
+        return None
+    try:
+        body = resp.json()
+    except Exception:
+        return None
+    err = (body or {}).get("error") or {}
+    if str(err.get("code") or "").upper() != "FREE_LIMIT":
+        return None
+    # "Retry after 8s" - believe the service rather than guessing, but never sleep
+    # longer than the cap, and add a second because the window is measured server-side.
+    m = re.search(r"retry after\s+(\d+)\s*s", str(err.get("message") or ""), re.I)
+    wait = float(m.group(1)) + 1 if m else 10.0
+    return min(wait, _FREE_LIMIT_MAX_WAIT)
+
+
 class FluxSchnellProvider(ImageProvider):
     async def generate_image(self, prompt: str, aspect_ratio: str = "16:9", **kwargs) -> str:
         # Since the user couldn't log into Flux platforms, we are using Pollinations AI
@@ -149,6 +172,7 @@ class FluxSchnellProvider(ImageProvider):
         # retry loop exists to prevent.
         last_status = None
         timed_out = False
+        rate_limited = False
         for attempt in range(_POLLINATIONS_ATTEMPTS):
             if attempt:
                 seed = random.randint(1, 1_000_000_000)
@@ -161,6 +185,23 @@ class FluxSchnellProvider(ImageProvider):
                 last_status = r.status_code
                 if r.status_code == 200 and (r.headers.get("content-type") or "").startswith("image/"):
                     return url
+                # A 402 here is a RATE LIMIT, not a paywall, and a new seed does not help.
+                #
+                # Pollinations answers 402 with {"error":{"code":"FREE_LIMIT","message":
+                # "Free limit reached: 1 image every 45 seconds per IP. Retry after 8s..."}}.
+                # Both attempts used to fire inside that window - a fresh seed changes the
+                # URL but not the IP - so generation failed with "no availability guarantee"
+                # when the real answer was to wait a few seconds. Measured: the identical
+                # prompt that failed twice succeeded on the next call once the window had
+                # passed.
+                retry_after = _free_limit_wait(r)
+                if retry_after is not None and attempt + 1 < _POLLINATIONS_ATTEMPTS:
+                    print(f"Pollinations attempt {attempt + 1}: free per-IP limit, "
+                          f"waiting {retry_after}s for the window to clear.")
+                    await asyncio.sleep(retry_after)
+                    rate_limited = True
+                    continue
+                rate_limited = retry_after is not None
                 print(f"Pollinations attempt {attempt + 1} returned {r.status_code} "
                       f"({r.headers.get('content-type')}); retrying with a new seed.")
             except httpx.TimeoutException:
@@ -180,6 +221,15 @@ class FluxSchnellProvider(ImageProvider):
             print("Pollinations: handing back the URL unwarmed; the browser will wait for it.")
             return url
 
+        if rate_limited:
+            # Named precisely, because the old wording ("no availability guarantee") sent
+            # people looking for a dead service or a missing key when the service was
+            # working and the only problem was how often it was being asked.
+            raise ImageProviderError(
+                f"Pollinations free tier allows one image every 45 seconds per IP, and "
+                f"{_POLLINATIONS_ATTEMPTS} attempts all fell inside that window. Wait a "
+                f"minute and generate again - nothing is misconfigured. To remove the "
+                f"limit, set a Pollinations API key, or configure another image provider.")
         raise ImageProviderError(
             f"Pollinations did not return an image after {_POLLINATIONS_ATTEMPTS} attempts "
             f"(last: {last_status}). It is a keyless free service with no availability "
