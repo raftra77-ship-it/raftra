@@ -1260,6 +1260,31 @@ export const WorkspaceCreative: React.FC<WorkspaceCreativeProps> = ({
      does not exist — there is no Canva or Figma connector anywhere in this product, nothing
      is sent, and nothing comes back. The round trip is manual: design there, export, then
      upload the image onto a card with the button that does exist. */
+  /* Save a remote file locally. Returns false instead of throwing.
+
+     Factored out so the Canva hand-off can carry a generated VIDEO without duplicating
+     downloadGeneratedAd(), which owns its own busy state and toast and is wired to the
+     Create tab's button. Fetched into a blob for the reason given there: a cross-origin
+     href ignores the download attribute and opens the file in a tab instead of saving it. */
+  const saveRemoteFile = async (url: string, filename: string): Promise<boolean> => {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return false;
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 4000);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   /* Handing a design off to Canva or Figma.
      ------------------------------------------------------------------
      These two buttons used to window.open() a generic Canva template SEARCH and an
@@ -1293,8 +1318,39 @@ export const WorkspaceCreative: React.FC<WorkspaceCreativeProps> = ({
     }
 
     if (!isSingleCanvas) {
+      // Opened first, inside the click, for the reason spelled out below.
       window.open(url, '_blank', 'noopener,noreferrer');
-      triggerToast(`Opened Canva's ${designType} templates. This builder has no single canvas to export, so nothing is carried across. 🎨`);
+
+      /* A generated VIDEO can be handed over, and used not to be.
+         ------------------------------------------------------------------
+         This branch covers the carousel and video builders, and told both of them that
+         "nothing is carried across". True for the carousel - its cards live in their own
+         state, so there is no single artwork to export - but not for a video ad. A video
+         run produces an actual MP4 at generatedAd.videoUrl, and Canva accepts MP4 through
+         Uploads, so the file can travel with the click exactly like the image does.
+
+         Deliberately not the Canva Connect API. It can upload a video asset, but
+         create-design rejects a video asset_id ("asset_id must belong to an image asset"),
+         so the API cannot place the video in a design either - and for images it documents
+         the asset as placed "as a single flat image", which is the same flattening this
+         download already gives. A full OAuth connector would skip one manual upload and
+         change nothing about editability.
+
+         Figma is left alone: it is not a video editor, and claiming a video hand-off there
+         would be the kind of promise this file keeps having to walk back. */
+      const isVideoBuilder = kind.includes('video') || kind.includes('reel');
+      if (isVideoBuilder && generatedAd?.videoUrl) {
+        const saved = await saveRemoteFile(
+          generatedAd.videoUrl, `Raftra_Ad_${Date.now()}.mp4`);
+        triggerToast(saved
+          ? 'Opened Canva and saved your generated video. Add the MP4 through Uploads, then build around it. 🎨'
+          : 'Opened Canva, but the video could not be saved — download it from the Create tab and add it through Canva Uploads. 🎨');
+        return;
+      }
+
+      triggerToast(isVideoBuilder
+        ? `Opened Canva's ${designType} templates. Generate a video ad on the Create tab first and this button will bring the MP4 with it. 🎨`
+        : `Opened Canva's ${designType} templates. This builder has no single canvas to export, so nothing is carried across. 🎨`);
       return;
     }
 
