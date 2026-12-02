@@ -23,7 +23,22 @@ import os
 import datetime
 import httpx
 
-API_VERSION = "v22"
+# Pinned via env so a Google deprecation is a config change, not a code change - the same
+# arrangement core/meta_ads.py uses for GRAPH_VERSION, and for the same reason.
+#
+# v22 was hardcoded here and Google has since BLOCKED it: every call answered
+#   400 UNSUPPORTED_VERSION "Version v22 is deprecated. Requests to this version will be
+#   blocked."
+# so Google Ads was entirely non-functional, including listing the accounts a user can
+# publish into. Measured against the live API on 2026-12-02 with a real token: v22 blocked,
+# v23/v24/v25/v26 all answered 200, v27 does not exist. v26 is the newest that works, which
+# buys the longest runway before the next block.
+#
+# Checked for field drift rather than assumed: the same GAQL customer query returned
+# byte-identical results on v23 and v26, so moving several versions forward changes nothing
+# this module reads. Bump GOOGLE_ADS_API_VERSION when Google blocks this one too; the
+# symptom is UNSUPPORTED_VERSION on every call.
+API_VERSION = os.getenv("GOOGLE_ADS_API_VERSION", "v26")
 GOOGLE_ADS_HOST = f"https://googleads.googleapis.com/{API_VERSION}"
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 
