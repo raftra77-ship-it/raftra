@@ -971,6 +971,264 @@ async def launch(conn, *, name: str, objective: str = "", headlines, description
     }
 
 
+# ----------------------------------------------------------------- display / image ads
+#
+# Google publishing was Search-only, which meant the image this product generates never
+# reached Google at all: responsive search ads are text, so there was nothing to upload.
+# A brand that had a creative sitting in the Ad Library could publish it to Meta and not
+# to Google, and nothing in the UI explained the asymmetry.
+#
+# These build the other half: upload the creative as an image asset, then a DISPLAY
+# campaign carrying it. Same rules as everywhere else here - created PAUSED, never
+# enabled, and rolled back if any step fails.
+#
+# Google's own image requirements, which is why the bytes are re-cut rather than sent
+# as generated (a 1024x1024 ad image is not a valid landscape marketing image):
+#   marketingImages        1.91:1, at least 600x314
+#   squareMarketingImages  1:1,    at least 300x300
+#   squareLogoImages       1:1,    at least 128x128
+# Re-confirm against Google's docs before trusting these numbers - they do change.
+_DISPLAY_LANDSCAPE = (1.91, 600, 314)
+_DISPLAY_SQUARE = (1.0, 300, 300)
+_DISPLAY_LOGO = (1.0, 128, 128)
+
+DISPLAY_MAX_HEADLINE = 30
+DISPLAY_MAX_LONG_HEADLINE = 90
+DISPLAY_MAX_DESCRIPTION = 90
+DISPLAY_MAX_BUSINESS_NAME = 25
+
+
+async def _image_bytes(url: str) -> bytes:
+    """The creative as raw bytes, whatever form it arrived in.
+
+    Providers disagree: Pollinations returns an https URL, Gemini a base64 data: URI. The
+    same split core/creative/service.py already handles for the Meta path.
+    """
+    if not url:
+        raise GoogleAdsApiError("No creative image was supplied for the display ad.")
+    if url.startswith("data:"):
+        import base64 as _b64
+        head, _, payload = url.partition(",")
+        if not payload:
+            raise GoogleAdsApiError("The creative data URI carried no image data.")
+        return _b64.b64decode(payload + "=" * (-len(payload) % 4))
+    async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
+        r = await client.get(url)
+    if r.status_code != 200:
+        raise GoogleAdsApiError(f"Could not fetch the creative image ({r.status_code}).")
+    return r.content
+
+
+def _cut_to_ratio(data: bytes, spec) -> bytes:
+    """Centre-crop to an aspect ratio and scale up to Google's minimum, as PNG.
+
+    Cropped rather than letterboxed: Google rejects an image whose ratio is wrong, and
+    padding to fit would put bars into the creative. Centre is the safest guess when
+    nothing knows where the subject is.
+    """
+    from PIL import Image
+    import io as _io
+
+    ratio, min_w, min_h = spec
+    im = Image.open(_io.BytesIO(data))
+    if im.mode not in ("RGB", "RGBA"):
+        im = im.convert("RGB")
+    w, h = im.size
+    want_h = int(round(w / ratio))
+    if want_h <= h:
+        top = (h - want_h) // 2
+        im = im.crop((0, top, w, top + want_h))
+    else:
+        want_w = int(round(h * ratio))
+        left = (w - want_w) // 2
+        im = im.crop((left, 0, left + want_w, h))
+
+    if im.size[0] < min_w or im.size[1] < min_h:
+        scale = max(min_w / im.size[0], min_h / im.size[1])
+        im = im.resize((int(round(im.size[0] * scale)), int(round(im.size[1] * scale))),
+                       Image.LANCZOS)
+
+    out = _io.BytesIO()
+    im.convert("RGB").save(out, format="PNG", optimize=True)
+    return out.getvalue()
+
+
+async def upload_image_asset(client, token, lcid, customer_id: str, data: bytes,
+                             name: str) -> str:
+    """Upload image bytes as a Google Ads image asset; returns its resource name.
+
+    The shape here was validated against the live API with validateOnly rather than taken
+    from memory: assets:mutate with {"type": "IMAGE", "imageAsset": {"data": <base64>}}
+    answered 200 with nothing created.
+    """
+    import base64 as _b64
+    results = await _mutate(client, token, lcid, customer_id, "assets", [{"create": {
+        "name": name[:120],
+        "type": "IMAGE",
+        "imageAsset": {"data": _b64.b64encode(data).decode()},
+    }}], "Uploading the creative image")
+    return results[0]["resourceName"]
+
+
+async def launch_display(conn, *, name: str, headlines, descriptions, long_headline: str,
+                         business_name: str, final_url: str, image_url: str,
+                         logo_url: str = None, daily_budget_major: float = 200.0,
+                         geo_locations=None, duration_days: int = None) -> dict:
+    """Create a complete, PAUSED Display campaign carrying the generated creative.
+
+    Budget -> Campaign (DISPLAY) -> AdGroup -> image assets -> ResponsiveDisplayAd. This is
+    the Google counterpart to the Meta launch: the creative is uploaded to the advertiser's
+    own account, the ad is built around it, and nothing is ever enabled here.
+
+    The image is uploaded BEFORE the campaign for the reason the Meta path gives: a bad
+    creative then fails with nothing to clean up.
+
+    NOT YET EXERCISED AGAINST A LIVE ACCOUNT. The image-asset and campaign shapes were
+    validated with validateOnly against the real API, but no Google Ads account reachable
+    from here is enabled (CUSTOMER_NOT_ENABLED), so the ad-creation step below has never
+    run. Treat the first real publish as the test.
+    """
+    if not conn.customer_id:
+        raise GoogleAdsApiError("No Google Ads customer account selected.")
+
+    customer_id = conn.customer_id
+    lcid = _conn_lcid(conn)
+    warnings = []
+
+    heads = [str(h).strip()[:DISPLAY_MAX_HEADLINE] for h in (headlines or []) if str(h).strip()][:5]
+    descs = [str(d).strip()[:DISPLAY_MAX_DESCRIPTION] for d in (descriptions or []) if str(d).strip()][:5]
+    long_head = str(long_headline or (heads[0] if heads else "")).strip()[:DISPLAY_MAX_LONG_HEADLINE]
+    biz = str(business_name or "").strip()[:DISPLAY_MAX_BUSINESS_NAME]
+
+    # Checked before anything is created: Google has no cross-service transaction, so a late
+    # rejection would stranded a half-built campaign in a real advertiser's account.
+    missing = []
+    if not heads: missing.append("at least one headline")
+    if not descs: missing.append("at least one description")
+    if not long_head: missing.append("a long headline")
+    if not biz: missing.append("a business name")
+    if not _valid_url(final_url): missing.append("a valid final URL")
+    if not image_url: missing.append("a creative image")
+    if missing:
+        raise GoogleAdsApiError("A display ad needs " + ", ".join(missing) + ".")
+
+    # Authenticated only once the payload is known to be good. Refreshing the token
+    # first meant a missing headline surfaced as "Could not refresh Google Ads token",
+    # which sends the reader to OAuth instead of to the empty field that caused it.
+    token = await _ensure_access_token(conn)
+
+    original = await _image_bytes(image_url)
+    landscape = _cut_to_ratio(original, _DISPLAY_LANDSCAPE)
+    square = _cut_to_ratio(original, _DISPLAY_SQUARE)
+    logo_src = await _image_bytes(logo_url) if logo_url else original
+    logo = _cut_to_ratio(logo_src, _DISPLAY_LOGO)
+    if not logo_url:
+        warnings.append("No brand logo was supplied, so the creative itself was used as the "
+                        "logo. Add a logo in Brand Guidelines for a better-looking ad.")
+
+    micros = int(round(float(daily_budget_major) * 1_000_000))
+    stamp = int(datetime.datetime.utcnow().timestamp())
+    campaign_name = (name or "Raftra Display Campaign").strip()
+    created = []
+
+    async with httpx.AsyncClient(timeout=60) as client:
+        try:
+            results = await _mutate(client, token, lcid, customer_id, "campaignBudgets",
+                                    [{"create": {"name": f"{campaign_name} - Budget - {stamp}",
+                                                 "amountMicros": str(micros),
+                                                 "deliveryMethod": "STANDARD"}}],
+                                    "Creating the campaign budget")
+            budget_rn = results[0]["resourceName"]
+            created.append(("campaignBudgets", budget_rn))
+
+            today = datetime.date.today()
+            campaign_body = {
+                "name": f"{campaign_name} - {stamp}",
+                "status": "PAUSED",                  # never auto-spend
+                "advertisingChannelType": "DISPLAY",
+                "campaignBudget": budget_rn,
+                # Manual CPC for the same reason the search path uses it: it is the one
+                # strategy that never depends on conversion tracking the workspace may not
+                # have configured.
+                "manualCpc": {"enhancedCpcEnabled": False},
+                "startDate": today.strftime("%Y-%m-%d"),
+            }
+            if duration_days and int(duration_days) > 0:
+                campaign_body["endDate"] = (
+                    today + datetime.timedelta(days=int(duration_days))).strftime("%Y-%m-%d")
+
+            results = await _mutate(client, token, lcid, customer_id, "campaigns",
+                                    [{"create": campaign_body}], "Creating the display campaign")
+            campaign_rn = results[0]["resourceName"]
+            created.append(("campaigns", campaign_rn))
+            campaign_id = campaign_rn.split("/")[-1]
+
+            geo_rns, geo_warnings = await _resolve_geo_targets(
+                client, token, lcid, customer_id, geo_locations)
+            warnings.extend(geo_warnings)
+            if geo_rns:
+                try:
+                    await _mutate(client, token, lcid, customer_id, "campaignCriteria",
+                                  [{"create": {"campaign": campaign_rn,
+                                               "location": {"geoTargetConstant": rn}}}
+                                   for rn in geo_rns],
+                                  "Applying geo targeting")
+                except GoogleAdsApiError as e:
+                    warnings.append(f"Geo targeting was not applied - {e.message}")
+
+            cpc_bid = max(100_000, min(50_000_000, int(micros * 0.1)))
+            results = await _mutate(client, token, lcid, customer_id, "adGroups", [{"create": {
+                "name": f"{campaign_name} - Ad Group",
+                "campaign": campaign_rn,
+                "status": "ENABLED",      # the PAUSED campaign above is what stops delivery
+                "type": "DISPLAY_STANDARD",
+                "cpcBidMicros": str(cpc_bid),
+            }}], "Creating the ad group")
+            ad_group_rn = results[0]["resourceName"]
+
+            land_rn = await upload_image_asset(client, token, lcid, customer_id, landscape,
+                                               f"{campaign_name} landscape {stamp}")
+            sq_rn = await upload_image_asset(client, token, lcid, customer_id, square,
+                                             f"{campaign_name} square {stamp}")
+            logo_rn = await upload_image_asset(client, token, lcid, customer_id, logo,
+                                               f"{campaign_name} logo {stamp}")
+
+            results = await _mutate(client, token, lcid, customer_id, "adGroupAds", [{"create": {
+                "adGroup": ad_group_rn,
+                "status": "ENABLED",
+                "ad": {
+                    "finalUrls": [final_url],
+                    "responsiveDisplayAd": {
+                        "marketingImages": [{"asset": land_rn}],
+                        "squareMarketingImages": [{"asset": sq_rn}],
+                        "squareLogoImages": [{"asset": logo_rn}],
+                        "headlines": [{"text": h} for h in heads],
+                        "longHeadline": {"text": long_head},
+                        "descriptions": [{"text": d} for d in descs],
+                        "businessName": biz,
+                    },
+                },
+            }}], "Creating the responsive display ad")
+            ad_group_ad_rn = results[0]["resourceName"]
+
+        except Exception:
+            # Roll back so a failed launch leaves nothing in a real advertiser's account.
+            for service, rn in reversed(created):
+                await _remove_quietly(client, token, lcid, customer_id, service, [rn])
+            raise
+
+    return {
+        "campaign_id": campaign_id,
+        "campaign_resource_name": campaign_rn,
+        "ad_group_resource_name": ad_group_rn,
+        "ad_group_ad_resource_name": ad_group_ad_rn,
+        "image_assets": {"landscape": land_rn, "square": sq_rn, "logo": logo_rn},
+        "status": "PAUSED",
+        "channel": "DISPLAY",
+        "warnings": warnings,
+    }
+
+
 async def fetch_insights(conn, date_range: str = "LAST_7_DAYS") -> dict:
     """Per-campaign performance for the account, keyed by campaign_id. Real numbers only."""
     if not conn.customer_id:

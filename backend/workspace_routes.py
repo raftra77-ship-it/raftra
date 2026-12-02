@@ -1157,7 +1157,52 @@ async def _launch_google_ad(camp, spec: dict, conn, db: Session, workspace_id: i
     """
     payload = _resolve_google_payload(camp, spec, db, workspace_id)
     extension_warnings = payload.pop("_extension_warnings", [])
-    result = await gads.launch(conn, **payload)
+
+    # A Display strategy now builds a Display campaign carrying the generated creative.
+    #
+    # gads.launch() only ever built Search, and warned when the approved strategy asked
+    # for anything else: "only Search campaigns can be built through the API today - a
+    # Search campaign was created instead". That was honest but it meant the image this
+    # product generates never reached Google, while the same creative published fine to
+    # Meta. The warning is now a feature.
+    #
+    # Search stays the default, because that is what the strategy produces - headlines,
+    # descriptions and keywords. Display is taken only when the strategy explicitly asks
+    # for it AND there is a creative to carry; without an image a Display campaign cannot
+    # be built at all, so falling back to Search is better than failing the publish.
+    wants_display = (payload.get("campaign_type") or "").strip().lower() in (
+        "display", "image", "display ads", "responsive display")
+    creative_url = spec.get("image_url") if isinstance(spec, dict) else None
+
+    if wants_display and creative_url:
+        ws = db.query(models.Workspace).filter(models.Workspace.id == workspace_id).first()
+        heads = list(payload.get("headlines") or [])
+        display_spec = (spec.get("google") or {}) if isinstance(spec.get("google"), dict) else {}
+        result = await gads.launch_display(
+            conn,
+            name=payload.get("name") or "Raftra Campaign",
+            headlines=heads,
+            descriptions=payload.get("descriptions") or [],
+            long_headline=(display_spec.get("long_headline")
+                           or spec.get("long_headline")
+                           or (heads[0] if heads else "")),
+            business_name=(display_spec.get("business_name")
+                           or spec.get("brand")
+                           or (ws.name if ws else "")),
+            final_url=payload.get("final_url") or "",
+            image_url=creative_url,
+            logo_url=(ws.brand_logo if ws else None),
+            daily_budget_major=payload.get("daily_budget_major") or 200.0,
+            geo_locations=payload.get("geo_locations") or [],
+            duration_days=payload.get("duration_days"),
+        )
+    else:
+        if wants_display and not creative_url:
+            extension_warnings = list(extension_warnings) + [
+                "The strategy asked for a Display campaign, but no creative image was "
+                "attached, so a Search campaign was built instead. Generate an image in "
+                "Creative Studio and publish again for a Display ad."]
+        result = await gads.launch(conn, **payload)
     if extension_warnings:
         result["warnings"] = extension_warnings + list(result.get("warnings") or [])
     return result
