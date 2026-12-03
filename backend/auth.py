@@ -359,9 +359,34 @@ def login(user_in: schemas.UserLogin, request: Request, background_tasks: Backgr
     return resp
 
 # Keep the billing endpoints from original auth.py
+
+# What a node costs, in the USD-equivalent credits billing_balance is denominated in.
+#
+# The price used to arrive in the REQUEST BODY and was spent verbatim, which meant the
+# browser decided what it paid. Two ways to abuse that, and the second is the serious
+# one:
+#   {"price": 0}     unlocks a paid node for nothing.
+#   {"price": -100}  passes the balance check (0 < -100 is false) and then subtracts a
+#                    negative number - crediting the account 100 of the credits that are
+#                    otherwise only obtainable through a verified Razorpay payment.
+#
+# These figures mirror the lock overlays in BrandDashboard.tsx, which is where they were
+# previously the only copy. A node that is not listed here cannot be bought at all: an
+# unknown name is a client sending something this server has never priced, and guessing
+# a price for it is how the first bug happened.
+_NODE_PRICES_USD = {
+    "campaign": 149.0,
+    "seo": 99.0,
+    "analytics": 129.0,
+}
+
+
 class UnlockNodeRequest(BaseModel):
     node_name: str
-    price: float
+    # Accepted for older clients and then IGNORED - the server prices the node. Kept in
+    # the schema rather than removed so an existing build does not start failing
+    # validation mid-release; nothing reads it.
+    price: float | None = None
 
 @router.get("/billing")
 def get_billing(current_user: models.User = Depends(get_current_user)):
@@ -376,9 +401,19 @@ def get_billing(current_user: models.User = Depends(get_current_user)):
 
 @router.post("/billing/unlock-node")
 def unlock_node(request: UnlockNodeRequest, db: Session = Depends(database.get_db), current_user: models.User = Depends(get_current_user)):
-    if current_user.billing_balance < request.price:
+    price = _NODE_PRICES_USD.get((request.node_name or "").strip())
+    if price is None:
+        raise HTTPException(status_code=400,
+                            detail="That is not a purchasable node.")
+    # Belt and braces: a price table entry that was ever edited to 0 or below would
+    # reintroduce the free-unlock and self-credit paths this endpoint just lost.
+    if price <= 0:
+        raise HTTPException(status_code=500,
+                            detail="That node is misconfigured and cannot be purchased.")
+    balance = current_user.billing_balance or 0.0
+    if balance < price:
         raise HTTPException(status_code=400, detail="Insufficient funds in billing balance.")
-    current_user.billing_balance -= request.price
+    current_user.billing_balance = balance - price
     nodes = [n.strip() for n in current_user.unlocked_nodes.split(",") if n.strip()]
     if request.node_name not in nodes:
         nodes.append(request.node_name)
