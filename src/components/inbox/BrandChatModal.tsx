@@ -19,6 +19,11 @@ export interface ChatCreator {
   name: string;
   avatar?: string;
   followers?: string;
+  /* Carried only so a proposal can record where to email the creator their
+     verification code once the work is approved. Both are optional: most of the
+     marketplace roster has neither, and the conversation itself needs neither. */
+  email?: string;
+  phone?: string;
 }
 
 interface ThreadDetail {
@@ -113,7 +118,17 @@ export const BrandChatModal: React.FC<{
     try {
       await fetch('/api/deals/propose', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspace_id: workspaceId, influencer_handle: handle, influencer_name: creator.name, amount, deliverables: deliverables.trim() }),
+        body: JSON.stringify({
+          workspace_id: workspaceId,
+          influencer_handle: handle,
+          influencer_name: creator.name,
+          // Kept on the deal row: /api/deals/{id}/release emails the creator their
+          // verification code, and reads it from here.
+          influencer_email: creator.email,
+          influencer_phone: creator.phone,
+          amount,
+          deliverables: deliverables.trim(),
+        }),
       }).then(readJson);
       setShowPropose(false);
       setPrice('');

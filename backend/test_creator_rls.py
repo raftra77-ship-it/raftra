@@ -231,11 +231,41 @@ def test_creator_a_cannot_read_creator_b_bank_details():
 
 # ----------------------------------------------------------------- 2. creator vs brand
 
-def test_creator_cannot_see_a_brands_private_workspace():
+def test_creator_cannot_see_a_brands_private_material():
+    """The brand's own work: generated creative, and briefs it has not published."""
     with as_user(CREATOR_A) as cur:
-        assert ids(cur, "SELECT id FROM workspaces") == []
         assert ids(cur, "SELECT id FROM ad_assets") == []
         assert ids(cur, "SELECT id FROM posted_deals WHERE status <> 'ACTIVE'") == []
+
+
+def test_creator_sees_only_the_brand_they_are_dealing_with():
+    """f3a7c81e64b9. This assertion used to read `== []` and sat with the two above.
+
+    It protected nothing those two do not already protect - a brand's work is on
+    ad_assets and posted_deals, not here - and it was the reason the creator's inbox
+    was permanently empty. GET /api/inbox/creator/threads reads each thread's brand
+    name and logo off this row and drops any thread whose workspace it could not read
+    (inbox_routes.py:209), so a creator saw none of the messages addressed to them,
+    and GET /api/inbox/creator/{workspace_id} answered 404 for a conversation that
+    existed. Creator A has a message, a deal and an application with workspace A: the
+    brand opened that conversation. Workspace B, which Creator A has no relationship
+    with, stays invisible - that is the line this now draws.
+    """
+    with as_user(CREATOR_A) as cur:
+        assert ids(cur, "SELECT id FROM workspaces") == [WS_A]
+
+
+def test_creator_cannot_write_the_brand_workspace_they_can_see():
+    """Reading the brand's name must not become changing or deleting the brand. The
+    arm added in f3a7c81e64b9 is FOR SELECT only; update and delete keep
+    d8e1f4a60b27's expression, which a creator does not satisfy. A delete would
+    otherwise be unchecked - FOR ALL policies apply USING to DELETE and have no WITH
+    CHECK to fall back on."""
+    with as_user(CREATOR_A) as cur:
+        cur.execute("UPDATE workspaces SET name = 'forged' WHERE id = %s", (WS_A,))
+        assert cur.rowcount == 0, "LEAK: a creator rewrote a brand's workspace"
+        cur.execute("DELETE FROM workspaces WHERE id = %s", (WS_A,))
+        assert cur.rowcount == 0, "LEAK: a creator deleted a brand's workspace"
 
 
 def test_creator_sees_active_briefs_but_not_drafts():
@@ -285,6 +315,75 @@ def test_brand_workspace_isolation_is_unchanged():
         assert ids(cur, "SELECT id FROM workspaces") == [WS_A]
     with as_user(BRAND_B) as cur:
         assert ids(cur, "SELECT id FROM workspaces") == [WS_B]
+
+
+# The shared creator directory: an influencers row belonging to no workspace. Seeded
+# per-test rather than in the module fixture, so the existing assertions - which all
+# count rows in `influencers` - keep meaning exactly what they meant before.
+INF_DIRECTORY = 9130
+
+
+@contextlib.contextmanager
+def directory_row(user_id=None):
+    conn = _admin_conn()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM influencers WHERE id = %s", (INF_DIRECTORY,))
+    cur.execute("INSERT INTO influencers (id, handle, name, user_id, workspace_id) "
+                "VALUES (%s, 'directorycreator', 'Directory Creator', %s, NULL)",
+                (INF_DIRECTORY, user_id))
+    try:
+        yield
+    finally:
+        cur.execute("DELETE FROM influencers WHERE id = %s", (INF_DIRECTORY,))
+        conn.close()
+
+
+def test_every_brand_can_see_the_shared_creator_directory():
+    """f3a7c81e64b9. The marketplace is the point of the table: a brand that cannot
+    see a creator's row cannot message them, and core/marketplace.py resolves a handle
+    to exactly this row. /influencer-marketplace already serves these rows to anyone,
+    signed in or not, so this is not a widening of what is published - it is the
+    signed-in brand catching up with the anonymous visitor."""
+    with directory_row(user_id=CREATOR_B):
+        for brand in (BRAND_A, BRAND_B):
+            with as_user(brand) as cur:
+                seen = ids(cur, "SELECT id FROM influencers")
+                assert INF_DIRECTORY in seen, "a brand cannot reach the directory"
+
+
+def test_a_brands_own_shortlist_row_stays_private():
+    """The same table also holds rows a brand attached to its own workspace. Those are
+    tenant data and the directory arm must not reach them."""
+    with as_user(BRAND_A) as cur:
+        seen = ids(cur, "SELECT id FROM influencers")
+    assert INF_A in seen and INF_B not in seen, "LEAK: brand B's shortlist row"
+
+
+def test_a_brand_cannot_rewrite_or_delete_a_directory_row():
+    """Insert is widened for unclaimed stubs; update and delete are not."""
+    with directory_row(user_id=CREATOR_B):
+        with as_user(BRAND_A) as cur:
+            cur.execute("UPDATE influencers SET name = 'forged' WHERE id = %s",
+                        (INF_DIRECTORY,))
+            assert cur.rowcount == 0, "LEAK: a brand rewrote a creator's profile"
+            cur.execute("DELETE FROM influencers WHERE id = %s", (INF_DIRECTORY,))
+            assert cur.rowcount == 0, "LEAK: a brand deleted a creator's profile"
+
+
+def test_a_brand_can_create_an_unclaimed_stub_but_not_an_owned_one():
+    """influencer_for_handle(create=True) writes the first of these every time a brand
+    messages a creator who has not signed up - it is what 500d before f3a7c81e64b9.
+    The second must stay refused: creating a row is not claiming one for someone."""
+    with as_user(BRAND_A) as cur:
+        cur.execute("INSERT INTO influencers (id, handle, name, user_id, workspace_id)"
+                    " VALUES (%s, 'newstub', 'New Stub', NULL, NULL) RETURNING id",
+                    (INF_DIRECTORY,))
+        assert cur.fetchone()[0] == INF_DIRECTORY, "the stub could not be returned"
+    with as_user(BRAND_A) as cur:
+        with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+            cur.execute("INSERT INTO influencers (id, handle, name, user_id,"
+                        " workspace_id) VALUES (%s, 'forged', 'Forged', %s, NULL)",
+                        (INF_DIRECTORY, CREATOR_B))
 
 
 # ----------------------------------------------------------------- 4. creator's own work

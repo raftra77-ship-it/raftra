@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Search, MessageCircle, Send, ShieldAlert, BadgeCheck, DollarSign, Video, Image as ImageIcon, Star, ExternalLink, Activity, CheckCircle2, ArrowUpDown } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Search, MessageCircle, ShieldAlert, BadgeCheck, Video, Image as ImageIcon, Star, ExternalLink, Activity, CheckCircle2, ArrowUpDown } from 'lucide-react';
 import { GlowButton } from '../GlowButton';
+import { BrandChatModal, BrandInboxButton, type ChatCreator } from '../inbox/BrandChatModal';
 
 import parsedCreatorsData from '../../data/influencers_parsed.json';
 import { fetchLiveGoogleSheetCreators } from '../../utils/liveSheetSync';
@@ -25,18 +26,12 @@ import { BrandPostedDealsView } from './PostedDealsWorkflow';
    dashboard, where a workspace is always resolved, and on the public /influencer-marketplace
    page, where a signed-out visitor has none. Every authenticated fetch below must therefore
    check it — see loadCreatorsData, which did not and fired a 401 on every public visit. */
-export const WorkspaceInfluencer: React.FC<{ workspaceId: number | null; brandName?: string }> = ({ workspaceId, brandName }) => {
-  // Every deal route is behind get_current_user. The proposal and release calls below were
-  // written without a token, so the server rejected them and the UI showed success anyway.
-  const authHeaders = (): HeadersInit => {
-    const t = localStorage.getItem('token');
-    return t ? { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` }
-             : { 'Content-Type': 'application/json' };
-  };
-  // Deal actions take a round trip and can fail; this is where the outcome is reported
-  // instead of assuming it worked.
-  const [dealMsg, setDealMsg] = useState<{ text: string; ok: boolean } | null>(null);
-
+/* brandName is gone with the escrow receipt that was the only thing reading it: a
+   "confirmation" naming the brand, stamping a verification code and declaring funds
+   locked in a vault, for a payment this screen never took. The authHeaders helper went
+   with the two calls that used it; what remains reaches the API through the fetch
+   interceptor in main.tsx, which attaches the token to every relative request. */
+export const WorkspaceInfluencer: React.FC<{ workspaceId: number | null }> = ({ workspaceId }) => {
   const [mainSubTab, setMainSubTab] = useState<'discover' | 'posted_deals' | 'my_collaborations'>('discover');
 
   /* Real count for the My Collaborations card badge. It read a literal "3 Active" for every
@@ -62,11 +57,8 @@ export const WorkspaceInfluencer: React.FC<{ workspaceId: number | null; brandNa
   const [filterFollowers, setFilterFollowers] = useState('All');
   const [sortBy, setSortBy] = useState('featured');
 
-  // Visitor Guest Identification Modal state
-  const [guestModalCreator, setGuestModalCreator] = useState<InfluencerItemExtended | null>(null);
-  const [guestBrandName, setGuestBrandName] = useState('');
-  const [guestContactName, setGuestContactName] = useState('');
-  const [guestContactInfo, setGuestContactInfo] = useState('');
+  // Set when Negotiate is pressed with no brand workspace to hold the conversation.
+  const [signInPromptCreator, setSignInPromptCreator] = useState<InfluencerItemExtended | null>(null);
 
   const isLoggedIn = Boolean(localStorage.getItem('token'));
 
@@ -116,33 +108,24 @@ export const WorkspaceInfluencer: React.FC<{ workspaceId: number | null; brandNa
     setIsSubmittingExpert(false);
   };
 
+  /* Negotiate opens the conversation - or says why it cannot be opened yet.
+
+     A visitor with no account used to be sent to a form that invented a "guest brand" in
+     localStorage; the sign-in panel further down records why that could never deliver a
+     message. */
   const handleNegotiateClick = (creator: InfluencerItemExtended) => {
-    const token = localStorage.getItem('token');
-    const guestBrand = localStorage.getItem('raftra_guest_brand');
-
-    if (!token && !guestBrand) {
-      setGuestModalCreator(creator);
-    } else {
-      handleOpenChat(creator);
+    if (!isLoggedIn || !workspaceId) {
+      setSignInPromptCreator(creator);
+      return;
     }
-  };
-
-  const handleSaveGuestIdentity = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!guestBrandName.trim() || !guestContactName.trim()) return;
-
-    const identity = {
-      brandName: guestBrandName,
-      contactName: guestContactName,
-      contactInfo: guestContactInfo
-    };
-    localStorage.setItem('raftra_guest_brand', JSON.stringify(identity));
-
-    if (guestModalCreator) {
-      const creator = guestModalCreator;
-      setGuestModalCreator(null);
-      handleOpenChat(creator);
-    }
+    setActiveChat({
+      handle: creator.handle,
+      name: creator.name,
+      avatar: creator.avatar,
+      followers: creator.followers,
+      email: creator.email,
+      phone: creator.phone,
+    });
   };
 
   const mergeCustomProfile = (list: InfluencerItemExtended[]): InfluencerItemExtended[] => {
@@ -236,198 +219,23 @@ export const WorkspaceInfluencer: React.FC<{ workspaceId: number | null; brandNa
   }, [workspaceId]);
 
   // Modals state
-  const [activeChat, setActiveChat] = useState<InfluencerItemExtended | null>(null);
+  const [activeChat, setActiveChat] = useState<ChatCreator | null>(null);
   const [viewProfile, setViewProfile] = useState<InfluencerItemExtended | null>(null);
 
-  // Chat State
-  const [chatMessages, setChatMessages] = useState<{ sender: 'brand' | 'creator' | 'system', text: string }[]>([]);
-  const [chatInput, setChatInput] = useState('');
-  const [showFinalize, setShowFinalize] = useState(false);
-  const [finalPrice, setFinalPrice] = useState('');
-  const [finalDeliverables, setFinalDeliverables] = useState('1 UGC Reel + 2 Stories');
-  const chatEndRef = useRef<HTMLDivElement>(null);
-  const brandWsRef = useRef<WebSocket | null>(null);
-  // Room key = ws{workspaceId}_{creatorHandle}  →  each brand × creator pair is fully isolated
-  const getChatKey = (creator: InfluencerItemExtended) =>
-    `ws${workspaceId}_${(creator.handle || creator.id).replace('@', '').toLowerCase()}`;
+  /* The brand's negotiation chat used to live here: a WebSocket to /ws/chat/{room}, a copy of
+     the thread in localStorage, and - on first open - a scripted reply "from the creator"
+     quoting their rate, so the brand read an answer nobody had sent.
 
+     Nothing reached the creator. That relay was deleted from the backend: unauthenticated,
+     keyed on a guessable ws{workspace}_{handle} room, and storing nothing, so the socket
+     failed on every open and each message stayed in the browser that typed it. The thread also
+     let the brand press "Accept Deal (as Influencer)" on its own screen and then announced
+     "Payment Complete & Vault Funded" for a Razorpay payment that was never taken.
 
-  const handleLockDeal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!finalPrice || isNaN(Number(finalPrice)) || !activeChat) return;
-    const price = parseFloat(finalPrice);
-    const delivs = finalDeliverables.trim() || 'UGC Video + Reel';
-    const roomKey = getChatKey(activeChat);
-    const storageKey = `raftra_chat_${roomKey}`;
-
-    const proposalMsg = { sender: 'brand' as const, workspaceId, text: JSON.stringify({ type: 'proposal', amount: price, deliverables: delivs }) };
-    const currentMsgs = JSON.parse(localStorage.getItem(storageKey) || JSON.stringify(chatMessages));
-    const updated = [...currentMsgs, proposalMsg];
-    setChatMessages(updated as any);
-    localStorage.setItem(storageKey, JSON.stringify(updated));
-    // Send via real WebSocket so creator receives in real-time
-    if (brandWsRef.current?.readyState === WebSocket.OPEN) {
-      brandWsRef.current.send(JSON.stringify(proposalMsg));
-    }
-
-    try {
-      const r = await fetch('/api/deals/propose', {
-        method: 'POST',
-        headers: authHeaders(),
-        body: JSON.stringify({
-          workspace_id: workspaceId,
-          // brand_name and brand_whatsapp were hardcoded to 'Demo Brand' and a made-up
-          // number, which is what the creator would have seen on the proposal. The server
-          // resolves the real workspace from workspace_id, so they are left blank rather
-          // than sent wrong.
-          brand_name: '',
-          brand_whatsapp: '',
-          influencer_handle: activeChat.handle,
-          influencer_name: activeChat.name,
-          influencer_email: activeChat.email,
-          influencer_phone: activeChat.phone,
-          amount: price,
-          deliverables: delivs
-        })
-      });
-      const d = await r.json().catch(() => ({}));
-      setDealMsg(r.ok
-        ? { ok: true, text: `Proposal sent to ${activeChat.name}.` }
-        : { ok: false, text: d.detail || `Proposal could not be sent (${r.status}).` });
-    } catch {
-      setDealMsg({ ok: false, text: 'Could not reach the server. The proposal was not sent.' });
-    }
-
-    setShowFinalize(false);
-    setFinalPrice('');
-    setFinalDeliverables('1 UGC Reel + 2 Stories');
-  };
-
-  // ── Real-time WebSocket for 1-on-1 chat ────────────────────────────────────
-  useEffect(() => {
-    if (!activeChat) return;
-    const roomKey = getChatKey(activeChat);
-    const storageKey = `raftra_chat_${roomKey}`;
-
-    // Load existing messages from localStorage (history)
-    const saved = localStorage.getItem(storageKey);
-    if (saved) {
-      try { setChatMessages(JSON.parse(saved)); } catch (err) { }
-    }
-
-    // Connect to backend WebSocket room
-    const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    // Dev: same origin (Vite proxies /ws). Production: VITE_WS_URL, because Vercel's
-    // rewrites do not proxy WebSocket upgrades.
-    const wsBase = (import.meta.env.VITE_WS_URL as string | undefined)?.replace(/\/$/, '')
-      || `${protocol}://${window.location.host}/ws`;
-    const ws = new WebSocket(`${wsBase}/chat/${roomKey}`);
-    brandWsRef.current = ws;
-
-    ws.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        if (data.type === 'connected') return; // ignore ack
-        if (data.sender && data.text !== undefined) {
-          setChatMessages(prev => {
-            const lastMsg = prev[prev.length - 1];
-            if (lastMsg && lastMsg.sender === data.sender && lastMsg.text === data.text) {
-              return prev;
-            }
-            const updated = [...prev, data];
-            localStorage.setItem(storageKey, JSON.stringify(updated));
-            return updated;
-          });
-        }
-      } catch (err) { }
-    };
-
-    ws.onerror = (e) => console.warn('[Brand Chat WS] error:', e);
-    ws.onclose = () => console.log('[Brand Chat WS] disconnected from room:', roomKey);
-
-    return () => {
-      ws.close();
-      brandWsRef.current = null;
-    };
-  }, [activeChat]);
-
-  const handleOpenChat = (creator: InfluencerItemExtended) => {
-    setActiveChat(creator);
-    const roomKey = getChatKey(creator);
-    const storageKey = `raftra_chat_${roomKey}`;
-    const savedChat = localStorage.getItem(storageKey);
-    if (savedChat) {
-      try { setChatMessages(JSON.parse(savedChat)); return; } catch (err) { }
-    }
-    // First time opening — seed with intro messages that include workspaceId so creator knows which brand
-    const initialMsgs = [
-      { sender: 'system', workspaceId, text: `🔒 SECURE ESCROW END-TO-END WORKSPACE #${workspaceId} ACTIVATED` },
-      { sender: 'creator', workspaceId, text: `Hi! Thanks for reaching out. I'm open to collaborations for your brand campaign. My rate per reel is ${creator.expectedPrice}. What deliverables are you looking for?` }
-    ];
-    setChatMessages(initialMsgs as any);
-    localStorage.setItem(storageKey, JSON.stringify(initialMsgs));
-  };
-
-  const isAntiBypassViolation = (text: string): boolean => {
-    const lower = text.toLowerCase();
-
-    // Obfuscated / spaced out phone numbers check (e.g. 9 8 7 6 5 4 3 2 1 0 or 9876543210)
-    const normalizedDigits = text.replace(/[^0-9]/g, '');
-    if (normalizedDigits.length >= 10 && /[6-9]\d{9}/.test(normalizedDigits)) {
-      return true;
-    }
-
-    // Hinglish, English, WhatsApp, Instagram DM, and personal chat keywords
-    const bypassKeywords = [
-      'whatsapp', 'watsapp', 'whatapp', 'whatsaap', 'wa.me', 'wa ', 'wp ', 'wpp',
-      'instagram', 'insta', 'ig dm', 'insta dm', 'dm me', 'dm pe', 'inbox me', 'inbox pe', 'direct msg', 'direct message',
-      'personal chat', 'personal msg', 'personal message', 'personal number', 'personal pe',
-      'baat kare', 'baat karte', 'baat karle', 'baat karo', 'call me', 'call kar', 'call pe',
-      'text me', 'my number', 'phone number', 'phn no', 'contact no', 'mobile no', 'number de',
-      'number send', 'number pe', 'outside chat', 'off platform', 'off-platform',
-      'gpay', 'google pay', 'paytm', 'phonepe', 'upi id', 'direct payment', 'bank transfer'
-    ];
-
-    return bypassKeywords.some(kw => lower.includes(kw));
-  };
-
-  const handleSendChat = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!chatInput.trim() || !activeChat) return;
-    const input = chatInput;
-    setChatInput('');
-
-    const roomKey = getChatKey(activeChat);
-    const storageKey = `raftra_chat_${roomKey}`;
-    const currentMsgs = JSON.parse(localStorage.getItem(storageKey) || JSON.stringify(chatMessages));
-
-    // Anti-Bypass Policy Check
-    if (isAntiBypassViolation(input)) {
-      const violationMsg = { sender: 'system' as const, text: '🚨 CHAT BLOCKED: Anti-Bypass Policy Violation Detected! Exchanging phone numbers, Instagram handles, or off-platform contact is strictly prohibited. Your account has been reported.' };
-      const blockedMsgs = [...currentMsgs, { sender: 'brand' as const, text: input }, violationMsg];
-      setChatMessages(blockedMsgs as any);
-      localStorage.setItem(storageKey, JSON.stringify(blockedMsgs));
-      // Send via WS so creator also sees the block
-      if (brandWsRef.current?.readyState === WebSocket.OPEN) {
-        brandWsRef.current.send(JSON.stringify(violationMsg));
-      }
-      return;
-    }
-
-    const newMsg = { sender: 'brand' as const, workspaceId, text: input };
-    const newMsgs = [...currentMsgs, newMsg];
-    setChatMessages(newMsgs);
-    localStorage.setItem(storageKey, JSON.stringify(newMsgs));
-
-    // Send via real WebSocket to creator in real-time
-    if (brandWsRef.current?.readyState === WebSocket.OPEN) {
-      brandWsRef.current.send(JSON.stringify(newMsg));
-    }
-  };
-
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chatMessages]);
+     BrandChatModal is the replacement, and it was already written: messages are rows through
+     /api/inbox, a proposal is a real deal the creator answers from their own account, and
+     approving the work is a server call that issues the creator's verification code. It was
+     simply never mounted, so the broken chat was the one on screen. */
 
   const filteredCreators = creators.filter(c => {
     let nicheMatch = true;
@@ -508,117 +316,6 @@ export const WorkspaceInfluencer: React.FC<{ workspaceId: number | null; brandNa
     return parseReachNum(b.avgViews || '') - parseReachNum(a.avgViews || '');
   });
 
-  useEffect(() => {
-    if (!activeChat) return;
-    const storageKey = `raftra_chat_${activeChat.id}`;
-    const handleStorage = (e: StorageEvent) => {
-      if ((e.key === storageKey || e.key === 'raftra_creator_inbox_chat' || e.key === 'raftra_chat_creator_11') && e.newValue) {
-        try {
-          setChatMessages(JSON.parse(e.newValue));
-        } catch (err) { }
-      }
-    };
-    window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
-  }, [activeChat]);
-
-  const [showEmailReceiptModal, setShowEmailReceiptModal] = useState<boolean>(false);
-  const [paidDealInfo, setPaidDealInfo] = useState<{ amount: number, creator: InfluencerItemExtended } | null>(null);
-
-  /* The escrow completion message, built ONCE per deal.
-     It was previously written out twice - once for the on-screen preview and again inside
-     the copy button - and each copy called Math.random() and new Date() of its own. So the
-     verification code the brand read on screen was never the code that reached the
-     clipboard, and the timestamps differed too. The creator uploads a screenshot of this
-     message to release escrow, so the two have to be the same string.
-     The brand and campaign lines were also hardcoded to "Demo Brand" and "Video Reel
-     Campaign"; they now carry the real workspace brand and the deliverables actually
-     agreed with this creator, and a line is dropped rather than guessed when unknown. */
-  const verificationMessage = useMemo(() => {
-    if (!paidDealInfo) return '';
-    const { creator } = paidDealInfo;
-    let brand = brandName || '';
-    if (!brand) {
-      try {
-        brand = JSON.parse(localStorage.getItem('raftra_guest_brand') || '{}').brandName || '';
-      } catch { /* no stored identity; the line is omitted below */ }
-    }
-    const campaign = (creator.deliverables || []).join(', ');
-    const rule = '-'.repeat(50);
-    return [
-      rule,
-      '🛡️ RAFTRA OFFICIAL BRAND COMPLETION VERIFICATION',
-      rule,
-      ...(campaign ? [`Campaign: ${campaign}`] : []),
-      ...(brand ? [`Brand: ${brand}`] : []),
-      `Creator: ${creator.name} (${creator.handle})`,
-      `Timestamp: ${new Date().toLocaleDateString('en-IN')} ${new Date().toLocaleTimeString('en-IN')}`,
-      `Verification Code: RAFTRA-VERIFIED-${Math.floor(10000 + Math.random() * 90000)}`,
-      '',
-      '"We hereby confirm that deliverables are received, reviewed, published, and we are '
-        + '100% satisfied with the work! You may upload screenshot proof to Team Raftra for '
-        + 'Escrow payout release."',
-      rule,
-    ].join('\n');
-  }, [paidDealInfo, brandName]);
-
-  const handlePayRazorpay = async (amount: number) => {
-    try {
-      const payload = JSON.stringify({ type: 'payment_complete', amount });
-
-      if (activeChat) {
-        const storageKey = getChatKey(activeChat);
-        const currentMsgs = JSON.parse(localStorage.getItem(storageKey) || JSON.stringify(chatMessages));
-        const updated = [...currentMsgs, { sender: 'brand' as const, text: payload }];
-        setChatMessages(updated as any);
-        localStorage.setItem(storageKey, JSON.stringify(updated));
-        window.dispatchEvent(new CustomEvent('raftra_live_chat_event', { detail: { key: storageKey, msgs: updated } }));
-
-        setPaidDealInfo({ amount, creator: activeChat });
-        setShowEmailReceiptModal(true);
-
-        // Release the deal for this creator.
-        //
-        // This used to GET /api/deals/creator/{handle} with no token, then POST /release
-        // with no token either. The first route was deleted on purpose - it handed any
-        // creator's deal history to anyone who asked - so it 404s, and the release POST
-        // would 401 regardless. Both failures were swallowed by empty .catch handlers, so
-        // approving a creator's work silently did nothing at all.
-        //
-        // /api/deals/brand/{workspaceId} is the authorised equivalent: it returns only the
-        // deals this workspace raised, so the deal is found without exposing anyone else's.
-        const cleanHandle = activeChat.handle.replace('@', '').toLowerCase();
-        (async () => {
-          if (!workspaceId) return;
-          try {
-            const r = await fetch(`/api/deals/brand/${workspaceId}`, { headers: authHeaders() });
-            if (!r.ok) throw new Error(`could not load deals (${r.status})`);
-            const deals = await r.json();
-            const match = (Array.isArray(deals) ? deals : []).find((d: any) =>
-              String(d.influencer_handle || '').replace('@', '').toLowerCase() === cleanHandle);
-            if (!match) {
-              setDealMsg({ ok: false, text: 'No deal found for this creator yet - send a proposal first.' });
-              return;
-            }
-            const rel = await fetch(`/api/deals/${match.id}/release`, {
-              method: 'POST',
-              headers: authHeaders(),
-              body: JSON.stringify({ brand_whatsapp: '' }),
-            });
-            const d = await rel.json().catch(() => ({}));
-            setDealMsg(rel.ok
-              ? { ok: true, text: 'Approved. The creator has been sent their verification token.' }
-              : { ok: false, text: d.detail || 'Could not release this deal.' });
-          } catch (e: any) {
-            setDealMsg({ ok: false, text: e?.message || 'Could not reach the server.' });
-          }
-        })();
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '30px', paddingBottom: '40px', position: 'relative' }}>
 
@@ -631,29 +328,16 @@ export const WorkspaceInfluencer: React.FC<{ workspaceId: number | null; brandNa
             Discover verified creators, negotiate deals securely, and track campaign ROI.
           </p>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 14px', background: 'rgba(0, 230, 118, 0.08)', border: '1px solid rgba(0, 230, 118, 0.3)', borderRadius: '100px', fontSize: '12px', color: '#00E676', fontWeight: 600 }}>
-          <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#00E676', display: 'inline-block', boxShadow: '0 0 8px #00E676' }}></span>
-          Google Sheet Live Auto-Synced
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          {/* Where a creator's reply arrives. Without it a reply could only be found by
+              reopening that creator's card, and nothing said one was waiting. */}
+          {workspaceId && <BrandInboxButton workspaceId={workspaceId} onOpen={setActiveChat} />}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 14px', background: 'rgba(0, 230, 118, 0.08)', border: '1px solid rgba(0, 230, 118, 0.3)', borderRadius: '100px', fontSize: '12px', color: '#00E676', fontWeight: 600 }}>
+            <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#00E676', display: 'inline-block', boxShadow: '0 0 8px #00E676' }}></span>
+            Google Sheet Live Auto-Synced
+          </div>
         </div>
       </div>
-
-      {/* Outcome of the last deal action. Proposals and approvals are round trips that can
-          fail; both used to report success regardless of what the server said. */}
-      {dealMsg && (
-        <div style={{
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px',
-          padding: '11px 15px', borderRadius: '10px', fontSize: '13px', margin: '4px 0 2px',
-          background: dealMsg.ok ? 'rgba(0,230,118,0.08)' : 'rgba(255,71,87,0.08)',
-          border: `1px solid ${dealMsg.ok ? 'rgba(0,230,118,0.3)' : 'rgba(255,71,87,0.3)'}`,
-          color: dealMsg.ok ? '#00E676' : '#ff6b7a',
-        }}>
-          <span>{dealMsg.text}</span>
-          <button onClick={() => setDealMsg(null)}
-            style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', fontSize: '16px', lineHeight: 1 }}>
-            &times;
-          </button>
-        </div>
-      )}
 
       {/* LARGE PROMINENT HERO TAB BUTTONS — DARK THEME NO EMOJI */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: '16px', margin: '10px 0 10px 0' }}>
@@ -1138,11 +822,11 @@ export const WorkspaceInfluencer: React.FC<{ workspaceId: number | null; brandNa
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px, 100%), 1fr))', gap: '12px' }}>
               {[
-                { step: '1', title: 'Negotiate Directly with Influencer', tag: 'Web Chat Discussion', desc: 'Open Web Chat & discuss project requirements directly with creator.' },
-                { step: '2', title: 'Send Finalize Deal Proposal', tag: 'Price (₹) & Deliverables', desc: 'Click "Finalize Deal", enter final price & deliverables, and send proposal.' },
-                { step: '3', title: 'Accept Proposal & Go to Payment', tag: 'Pay via Escrow Vault', desc: 'Once creator accepts proposal ➔ Click "Proceed to Secure Payment Page".' },
-                { step: '4', title: 'Get Email & WhatsApp Contact', tag: 'Exchange Deliverables', desc: 'Receive email receipt ➔ Open WhatsApp link with creator & exchange deliverables.' },
-                { step: '5', title: 'Send Satisfactory Message', tag: 'Release Payout to Creator', desc: 'Work done & satisfactory? Send timestamped satisfaction code to influencer for payout release.' }
+                { step: '1', title: 'Message the creator', tag: 'On-platform chat', desc: 'Press Negotiate to open the conversation and agree what you need.' },
+                { step: '2', title: 'Send a deal proposal', tag: 'Fee (₹) & deliverables', desc: 'Press Propose deal, enter the fee and the deliverables, and send it.' },
+                { step: '3', title: 'The creator answers', tag: 'From their own account', desc: 'They accept or decline in their Raftra dashboard; the deal card shows where it stands.' },
+                { step: '4', title: 'Receive and check the work', tag: 'Delivered in this thread', desc: 'The creator sends the content through the same conversation.' },
+                { step: '5', title: 'Approve the work', tag: 'Creator can then be paid', desc: 'Approve on the deal card. The creator gets a verification code and requests payment from Raftra.' }
               ].map(item => (
                 <div key={item.step} style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '14px', padding: '16px', position: 'relative', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
                   <div>
@@ -1371,270 +1055,54 @@ export const WorkspaceInfluencer: React.FC<{ workspaceId: number | null; brandNa
         </>
       )}
 
-      {/* Visitor Guest Identification / Quick Details Modal */}
-      {guestModalCreator && (
+      {/* A signed-out visitor, or one whose workspace has not loaded, pressed Negotiate.
+
+          This used to be a "guest brand" form: a name, a business and a phone number or email
+          typed into the page, saved to localStorage, and then a chat opened on the strength of
+          it. No account existed, so there was nothing to store the conversation against and no
+          inbox for the creator to answer in - the visitor was typing to themselves. It also
+          asked for exactly the contact details the chat policy exists to keep out of a
+          thread. */}
+      {signInPromptCreator && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.85)', backdropFilter: 'blur(8px)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px' }}>
-          <div className="glow-card" style={{ width: '100%', maxWidth: '460px', background: '#0D0D14', border: '1.5px solid rgba(90,82,255,0.5)', borderRadius: '20px', padding: '28px', display: 'flex', flexDirection: 'column', gap: '20px', boxShadow: '0 20px 60px rgba(0,0,0,0.9), 0 0 30px rgba(90,82,255,0.2)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '1px solid var(--border)', paddingBottom: '16px' }}>
+          <div className="glow-card" style={{ width: '100%', maxWidth: '440px', background: '#0D0D14', border: '1.5px solid rgba(90,82,255,0.5)', borderRadius: '20px', padding: '28px', display: 'flex', flexDirection: 'column', gap: '18px', boxShadow: '0 20px 60px rgba(0,0,0,0.9)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', borderBottom: '1px solid var(--border)', paddingBottom: '16px' }}>
               <div>
-                <div style={{ display: 'inline-block', padding: '3px 10px', background: 'rgba(0,230,118,0.15)', border: '1px solid rgba(0,230,118,0.3)', borderRadius: '100px', color: '#00E676', fontSize: '11px', fontWeight: 800, marginBottom: '6px' }}>
-                  💬 QUICK CHAT ACCESS
+                <h3 style={{ fontSize: '19px', fontWeight: 800, color: '#fff', margin: 0 }}>
+                  Message {signInPromptCreator.name}
+                </h3>
+                <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', marginTop: '6px', lineHeight: 1.55 }}>
+                  {isLoggedIn
+                    ? 'Your workspace is still loading. Give it a moment, then press Negotiate again.'
+                    : 'Conversations and deals are kept against a brand workspace, so messaging a creator needs a Raftra brand account. Browsing stays open without one.'}
                 </div>
-                <h3 style={{ fontSize: '19px', fontWeight: 800, color: '#fff', margin: 0 }}>Start Negotiation with {guestModalCreator.name}</h3>
-                <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', marginTop: '4px' }}>Fill basic details below to open live web chat & negotiate rates.</div>
               </div>
-              <button onClick={() => setGuestModalCreator(null)} style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', fontSize: '22px', padding: '0 4px' }}>&times;</button>
+              <button onClick={() => setSignInPromptCreator(null)} aria-label="Close" style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', fontSize: '22px', padding: '0 4px' }}>&times;</button>
             </div>
 
-            <form onSubmit={handleSaveGuestIdentity} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <div>
-                <label style={{ fontSize: '12.5px', color: '#ccc', display: 'block', marginBottom: '6px', fontWeight: 600 }}>Your Full Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={guestContactName}
-                  onChange={e => setGuestContactName(e.target.value)}
-                  placeholder="e.g. Rahul Sharma"
-                  style={{ width: '100%', padding: '12px 14px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.15)', borderRadius: '10px', color: '#fff', fontSize: '14px', outline: 'none' }}
-                />
-              </div>
-
-              <div>
-                <label style={{ fontSize: '12.5px', color: '#ccc', display: 'block', marginBottom: '6px', fontWeight: 600 }}>Brand / Business Name or Project *</label>
-                <input
-                  type="text"
-                  required
-                  value={guestBrandName}
-                  onChange={e => setGuestBrandName(e.target.value)}
-                  placeholder="e.g. Zenith Apparel or Personal Project"
-                  style={{ width: '100%', padding: '12px 14px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.15)', borderRadius: '10px', color: '#fff', fontSize: '14px', outline: 'none' }}
-                />
-              </div>
-
-              <div>
-                <label style={{ fontSize: '12.5px', color: '#ccc', display: 'block', marginBottom: '6px', fontWeight: 600 }}>WhatsApp / Work Email (for confirmation & receipt) *</label>
-                <input
-                  type="text"
-                  required
-                  value={guestContactInfo}
-                  onChange={e => setGuestContactInfo(e.target.value)}
-                  placeholder="e.g. +91 98765 43210 or rahul@brand.com"
-                  style={{ width: '100%', padding: '12px 14px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.15)', borderRadius: '10px', color: '#fff', fontSize: '14px', outline: 'none' }}
-                />
-              </div>
-
-              <GlowButton variant="glow" type="submit" style={{ marginTop: '6px', padding: '14px', fontSize: '15px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
-                Open Web Chat & Start Negotiation 💬
+            {!isLoggedIn && (
+              <GlowButton variant="glow" onClick={() => { window.location.href = '/login'; }} style={{ padding: '13px', fontSize: '14px', fontWeight: 800, display: 'flex', justifyContent: 'center' }}>
+                Sign in or register as a brand
               </GlowButton>
-
-              <div style={{ textAlign: 'center', marginTop: '6px', paddingTop: '14px', borderTop: '1px solid rgba(255,255,255,0.1)', fontSize: '12.5px', color: 'var(--text-secondary)' }}>
-                Have an existing Raftra account?{' '}
-                <a href="/login" style={{ color: '#00E676', fontWeight: 700, textDecoration: 'underline' }}>
-                  Sign In to Brand Account 🔑
-                </a>
-              </div>
-            </form>
+            )}
+            <button onClick={() => setSignInPromptCreator(null)} style={{ background: 'none', border: 'none', color: 'var(--text-secondary)', fontSize: '12.5px', cursor: 'pointer' }}>
+              Keep browsing creators
+            </button>
           </div>
         </div>
       )}
 
-      {/* Negotiation Chat Modal */}
-      {activeChat && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.85)', zIndex: 100, display: 'flex', alignItems: 'center', justifyContent: 'center', backdropFilter: 'blur(8px)', padding: '20px' }}>
-          <div className="glow-card" style={{ width: '850px', height: '82vh', background: '#08080a', border: '1px solid rgba(90,82,255,0.4)', borderRadius: '20px', display: 'flex', flexDirection: 'column', position: 'relative', overflow: 'hidden', boxShadow: '0 10px 40px rgba(0,0,0,0.6)' }}>
+      {/* The brand's side of the conversation.
 
-            {/* Chat Header */}
-            <div style={{ padding: '18px 24px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(255,255,255,0.02)' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-                <img src={activeChat.avatar || ("https://ui-avatars.com/api/?name=" + activeChat.name.replace(' ', '+') + "&background=random&color=fff&size=48")} alt={activeChat.name} style={{ width: '44px', height: '44px', borderRadius: '50%', objectFit: 'cover', border: '1px solid rgba(0,230,118,0.5)' }} />
-                <div>
-                  <h4 style={{ fontSize: '18px', margin: '0 0 2px 0', color: '#fff', display: 'flex', alignItems: 'center', gap: '6px', fontFamily: 'var(--font-heading)' }}>
-                    Direct Negotiation with {activeChat.name} <BadgeCheck size={16} color="#00E676" />
-                  </h4>
-                  <div style={{ fontSize: '12.5px', color: '#00E676', fontWeight: 600 }}>{activeChat.handle} • {activeChat.followers} followers</div>
-                </div>
-              </div>
-              <button onClick={() => setActiveChat(null)} style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.15)', color: '#fff', borderRadius: '50%', width: '32px', height: '32px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', fontSize: '18px' }}>&times;</button>
-            </div>
-
-            {/* Raftra Anti-Bypass & Escrow Notice Banner */}
-            <div style={{ background: 'linear-gradient(90deg, rgba(220, 38, 38, 0.12) 0%, rgba(255, 179, 0, 0.12) 100%)', borderBottom: '1px solid rgba(220, 38, 38, 0.3)', padding: '12px 24px', display: 'flex', gap: '12px', alignItems: 'center' }}>
-              <ShieldAlert size={18} color="#FFB300" style={{ flexShrink: 0 }} />
-              <div style={{ fontSize: '12px', color: 'rgba(255,255,255,0.9)', lineHeight: '1.4' }}>
-                <strong style={{ color: '#FFB300' }}>ESCROW SECURITY ACTIVE:</strong> Finalize deal below. Funds stay 100% locked in <b>Raftra Vault</b> until work is delivered & approved. Exchanging phone numbers/social DMs triggers <b>chat block</b>.
-              </div>
-            </div>
-
-            {/* Chat Feed */}
-            <div style={{ flex: 1, padding: '24px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '18px', background: 'rgba(0,0,0,0.3)' }}>
-              {chatMessages.map((msg, i) => {
-                if (msg.sender === 'system') {
-                  return (
-                    <div key={i} style={{ textAlign: 'center', margin: '8px 0' }}>
-                      <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', background: 'rgba(255,255,255,0.05)', padding: '6px 16px', borderRadius: '20px', border: '1px solid var(--border)' }}>
-                        {msg.text}
-                      </span>
-                    </div>
-                  );
-                }
-                const isBrand = msg.sender === 'brand';
-
-                let parsedContent: any = null;
-                try {
-                  if (msg.text.trim().startsWith('{')) {
-                    parsedContent = JSON.parse(msg.text);
-                  }
-                } catch (e) { }
-
-                if (parsedContent && parsedContent.type === 'proposal') {
-                  return (
-                    <div key={i} style={{ alignSelf: 'center', margin: '16px 0', width: '100%', maxWidth: '500px' }}>
-                      <div style={{ background: 'linear-gradient(135deg, rgba(90,82,255,0.15), rgba(120,50,255,0.1))', border: '1px solid rgba(90,82,255,0.4)', padding: '24px', borderRadius: '16px', textAlign: 'center', boxShadow: '0 8px 30px rgba(0,0,0,0.4)' }}>
-                        <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--primary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '8px' }}>
-                          🤝 OFFICIAL DEAL PROPOSAL
-                        </div>
-                        <div style={{ fontSize: '32px', fontWeight: 800, color: '#fff', marginBottom: '8px' }}>
-                          ₹{parsedContent.amount.toLocaleString()}
-                        </div>
-                        <div style={{ fontSize: '13px', color: '#00E676', fontWeight: 600, marginBottom: '18px', background: 'rgba(0,230,118,0.1)', padding: '6px 12px', borderRadius: '8px', display: 'inline-block' }}>
-                          Deliverables: {parsedContent.deliverables || 'UGC Video Reel'}
-                        </div>
-                        <div>
-                          <GlowButton
-                            variant="glow"
-                            onClick={() => {
-                              const acceptMsg = { sender: 'creator' as const, text: JSON.stringify({ type: 'proposal_accepted', amount: parsedContent.amount, deliverables: parsedContent.deliverables }) };
-                              const storageKey = `raftra_chat_${activeChat.id}`;
-                              const currentMsgs = JSON.parse(localStorage.getItem(storageKey) || JSON.stringify(chatMessages));
-                              const updated = [...currentMsgs, acceptMsg];
-                              setChatMessages(updated as any);
-                              localStorage.setItem(storageKey, JSON.stringify(updated));
-                              window.dispatchEvent(new Event('storage'));
-                            }}
-                            style={{ width: '100%', padding: '12px', fontSize: '13px', fontWeight: 700 }}
-                          >
-                            Accept Deal (as Influencer)
-                          </GlowButton>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                }
-
-                if (parsedContent && parsedContent.type === 'proposal_accepted') {
-                  return (
-                    <div key={i} style={{ alignSelf: 'center', margin: '16px 0', width: '100%', maxWidth: '520px' }}>
-                      <div style={{ background: 'linear-gradient(135deg, rgba(0,230,118,0.15), rgba(16,185,129,0.1))', border: '1px solid rgba(0,230,118,0.4)', padding: '24px', borderRadius: '16px', textAlign: 'center', color: 'var(--success)' }}>
-                        <CheckCircle2 size={32} style={{ marginBottom: '8px' }} />
-                        <div style={{ fontWeight: 800, fontSize: '18px', color: '#fff' }}>Deal Accepted by Influencer! 🎉</div>
-                        <div style={{ fontSize: '14px', color: '#00E676', marginTop: '6px', fontWeight: 700 }}>
-                          Amount: ₹{parsedContent.amount.toLocaleString()}
-                        </div>
-                        <div style={{ fontSize: '12.5px', color: 'rgba(255,255,255,0.8)', marginTop: '4px', marginBottom: '18px' }}>
-                          Deliverables: {parsedContent.deliverables || 'UGC Video Reel'}
-                        </div>
-                        <GlowButton variant="glow" onClick={() => handlePayRazorpay(parsedContent.amount)} style={{ width: '100%', padding: '14px', fontSize: '14px', fontWeight: 800 }}>
-                          💳 Proceed to Secure Payment Page (Razorpay Escrow)
-                        </GlowButton>
-                      </div>
-                    </div>
-                  );
-                }
-
-                if (parsedContent && parsedContent.type === 'payment_complete') {
-                  return (
-                    <div key={i} style={{ alignSelf: 'center', margin: '16px 0', width: '100%', maxWidth: '500px' }}>
-                      <div style={{ background: 'rgba(255,215,0,0.1)', border: '1px solid rgba(255,215,0,0.3)', padding: '20px', borderRadius: '16px', textAlign: 'center', color: '#ffd700' }}>
-                        <DollarSign size={28} style={{ marginBottom: '6px' }} />
-                        <div style={{ fontWeight: 800, fontSize: '18px' }}>Payment Complete & Vault Funded!</div>
-                        <div style={{ fontSize: '13px', marginTop: '4px', color: '#fff' }}>₹{parsedContent.amount.toLocaleString()} locked safely in Escrow. Confirmation email sent!</div>
-                      </div>
-                    </div>
-                  );
-                }
-
-                return (
-                  <div key={i} style={{ alignSelf: isBrand ? 'flex-end' : 'flex-start', maxWidth: '65%' }}>
-                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px', textAlign: isBrand ? 'right' : 'left' }}>
-                      {isBrand ? 'You (Brand)' : activeChat.name}
-                    </div>
-                    <div style={{
-                      background: isBrand ? 'rgba(90, 82, 255, 0.2)' : 'rgba(255,255,255,0.06)',
-                      border: '1px solid',
-                      borderColor: isBrand ? 'rgba(90, 82, 255, 0.4)' : 'var(--border)',
-                      padding: '12px 18px',
-                      borderRadius: isBrand ? '16px 16px 2px 16px' : '16px 16px 16px 2px',
-                      color: '#fff',
-                      fontSize: '13.5px',
-                      lineHeight: '1.5'
-                    }}>
-                      {msg.text}
-                    </div>
-                  </div>
-                );
-              })}
-              <div ref={chatEndRef} />
-            </div>
-
-            {/* Chat Input Bar */}
-            <div style={{ padding: '20px 24px', borderTop: '1px solid var(--border)', background: '#0a0a0d' }}>
-              {showFinalize ? (
-                <form onSubmit={handleLockDeal} style={{ display: 'flex', flexDirection: 'column', gap: '12px', background: 'rgba(90,82,255,0.08)', border: '1px solid rgba(90,82,255,0.3)', padding: '16px', borderRadius: '12px' }}>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--primary)' }}>⚡ Finalize Official Deal Contract</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '12px' }}>
-                    <div>
-                      <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Final Price (₹):</label>
-                      <input
-                        type="number"
-                        placeholder="e.g. 10000"
-                        value={finalPrice}
-                        onChange={e => setFinalPrice(e.target.value)}
-                        required
-                        style={{ width: '100%', padding: '10px 14px', background: 'rgba(255,255,255,0.05)', border: '1px solid var(--primary)', borderRadius: '8px', color: '#fff', outline: 'none', fontSize: '13px', boxSizing: 'border-box' }}
-                      />
-                    </div>
-                    <div>
-                      <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Deliverables Breakdown:</label>
-                      <input
-                        type="text"
-                        placeholder="e.g. 1 UGC Reel + 2 IG Stories"
-                        value={finalDeliverables}
-                        onChange={e => setFinalDeliverables(e.target.value)}
-                        required
-                        style={{ width: '100%', padding: '10px 14px', background: 'rgba(255,255,255,0.05)', border: '1px solid var(--primary)', borderRadius: '8px', color: '#fff', outline: 'none', fontSize: '13px', boxSizing: 'border-box' }}
-                      />
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
-                    <button type="button" onClick={() => setShowFinalize(false)} style={{ background: 'none', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', padding: '8px 14px', fontSize: '12px' }}>
-                      Cancel
-                    </button>
-                    <GlowButton variant="glow" type="submit" style={{ padding: '8px 20px', fontSize: '12.5px', whiteSpace: 'nowrap' }}>
-                      Send Proposal to Influencer 🤝
-                    </GlowButton>
-                  </div>
-                </form>
-              ) : (
-                <form onSubmit={handleSendChat} style={{ display: 'flex', gap: '14px', alignItems: 'center' }}>
-                  <button type="button" onClick={() => setShowFinalize(true)} style={{ background: 'rgba(90,82,255,0.15)', border: '1px solid rgba(90,82,255,0.4)', borderRadius: '10px', padding: '12px 18px', color: 'var(--primary)', cursor: 'pointer', fontSize: '13px', fontWeight: 700, whiteSpace: 'nowrap' }}>
-                    ⚡ Finalize Deal
-                  </button>
-                  <input
-                    type="text"
-                    placeholder="Type message to creator or propose terms..."
-                    value={chatInput}
-                    onChange={e => setChatInput(e.target.value)}
-                    style={{ flex: 1, padding: '12px 18px', background: 'rgba(255,255,255,0.05)', border: '1px solid var(--border)', borderRadius: '10px', color: '#fff', outline: 'none', fontSize: '13.5px' }}
-                  />
-                  <GlowButton variant="glow" type="submit" style={{ padding: '12px 22px' }}>
-                    <Send size={18} />
-                  </GlowButton>
-                </form>
-              )}
-            </div>
-
-          </div>
-        </div>
+          workspaceId gates it because a message is a row belonging to one workspace and one
+          creator: there is nowhere to put it until the brand's workspace is known, so
+          Negotiate says as much rather than opening a window that cannot send. */}
+      {activeChat && workspaceId && (
+        <BrandChatModal
+          workspaceId={workspaceId}
+          creator={activeChat}
+          onClose={() => setActiveChat(null)}
+        />
       )}
 
       {/* View Profile Modal */}
@@ -1778,95 +1246,9 @@ export const WorkspaceInfluencer: React.FC<{ workspaceId: number | null; brandNa
             <GlowButton variant="glow" onClick={() => {
               const profile = viewProfile;
               setViewProfile(null);
-              handleOpenChat(profile);
+              handleNegotiateClick(profile);
             }} style={{ width: '100%', marginTop: '30px', padding: '14px', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px' }}>
               <MessageCircle size={16} /> Negotiate with {viewProfile.name.split(' ')[0]}
-            </GlowButton>
-          </div>
-        </div>
-      )}
-
-      {/* BRAND EMAIL CONFIRMATION & WORKFLOW RECEIPT MODAL */}
-      {showEmailReceiptModal && paidDealInfo && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.85)', zIndex: 200, display: 'flex', alignItems: 'center', justifyContent: 'center', backdropFilter: 'blur(8px)', padding: '20px' }}>
-          <div className="glow-card" style={{ width: '640px', maxHeight: '90vh', background: '#0a0a0d', border: '1px solid #00E676', borderRadius: '24px', padding: '32px', position: 'relative', overflowY: 'auto' }}>
-            <button onClick={() => setShowEmailReceiptModal(false)} style={{ position: 'absolute', top: 20, right: 20, background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.15)', color: '#fff', borderRadius: '50%', width: '32px', height: '32px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
-              &times;
-            </button>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px', marginBottom: '20px' }}>
-              <div style={{ width: '48px', height: '48px', borderRadius: '12px', background: 'rgba(0,230,118,0.15)', border: '1px solid rgba(0,230,118,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <CheckCircle2 size={28} color="#00E676" />
-              </div>
-              <div>
-                <h3 style={{ fontSize: '20px', margin: '0 0 4px 0', color: '#fff', fontFamily: 'var(--font-heading)' }}>
-                  Deal Funded & Confirmation Email Sent! ✉️
-                </h3>
-                <p style={{ fontSize: '13px', color: 'var(--text-secondary)', margin: 0 }}>
-                  Escrow payment of <b>₹{paidDealInfo.amount.toLocaleString()}</b> is securely locked in Raftra Vault.
-                </p>
-              </div>
-            </div>
-
-            {/* Email Banner Notification */}
-            <div style={{ background: 'rgba(0, 196, 204, 0.1)', border: '1px solid rgba(0, 196, 204, 0.3)', borderRadius: '12px', padding: '14px 18px', marginBottom: '24px', display: 'flex', alignItems: 'center', gap: '12px' }}>
-              <div style={{ fontSize: '12px', color: '#00C4CC', lineHeight: 1.4 }}>
-                📬 <b>Official Receipt Sent</b>: Full contract deliverables & influencer contact details have been emailed to your registered brand address.
-              </div>
-            </div>
-
-            {/* Deal Breakdown Table */}
-            <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid var(--border)', borderRadius: '14px', padding: '18px', marginBottom: '24px' }}>
-              <h4 style={{ fontSize: '13px', color: 'var(--text-secondary)', margin: '0 0 12px 0', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                📋 CONTRACT & DELIVERABLES BREAKDOWN
-              </h4>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', fontSize: '13px' }}>
-                <div><span style={{ color: 'var(--text-muted)' }}>Creator:</span> <b style={{ color: '#fff' }}>{paidDealInfo.creator.name} ({paidDealInfo.creator.handle})</b></div>
-                <div><span style={{ color: 'var(--text-muted)' }}>Deliverables:</span> <b style={{ color: '#00E676' }}>UGC Video Reel + Story</b></div>
-                <div><span style={{ color: 'var(--text-muted)' }}>Vault Transaction ID:</span> <b style={{ color: '#5A52FF', fontFamily: 'var(--font-mono)' }}>RAFTRA-ESCROW-{Date.now().toString().slice(-6)}</b></div>
-                <div><span style={{ color: 'var(--text-muted)' }}>WhatsApp Contact:</span> <b style={{ color: '#25D366' }}>{paidDealInfo.creator.phone || '+91 9892936665'}</b></div>
-              </div>
-            </div>
-
-            {/* Critical Warning Box for Brand */}
-            <div style={{ background: 'linear-gradient(135deg, rgba(255,179,0,0.12), rgba(220,38,38,0.12))', border: '1px solid rgba(255,179,0,0.4)', borderRadius: '14px', padding: '18px', marginBottom: '24px' }}>
-              <div style={{ fontSize: '13px', fontWeight: 800, color: '#FFB300', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <ShieldAlert size={18} color="#FFB300" /> ⚠️ CRITICAL BRAND INSTRUCTIONS (PLEASE READ)
-              </div>
-              <p style={{ fontSize: '12.5px', color: 'rgba(255,255,255,0.9)', margin: '0 0 12px 0', lineHeight: 1.5 }}>
-                Connect with creator on WhatsApp/Instagram for content production. <b>SEND THE SATISFACTORY MESSAGE BELOW TO THE INFLUENCER ONLY AFTER WORK IS DELIVERED AND YOU ARE 100% SATISFIED.</b> The influencer will upload a screenshot proof of this timestamped message to Team Raftra for Escrow Payout release.
-              </p>
-
-              <div style={{ background: '#070709', border: '1px solid rgba(255,255,255,0.15)', borderRadius: '10px', padding: '12px', fontSize: '11.5px', fontFamily: 'var(--font-mono)', color: '#00E676', whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>
-                {verificationMessage}
-              </div>
-
-              <div style={{ display: 'flex', gap: '10px', marginTop: '14px' }}>
-                <button
-                  onClick={() => {
-                    const text = verificationMessage;
-                    navigator.clipboard.writeText(text);
-                    alert("Copied Satisfactory Approval Message! Send this to influencer on WhatsApp once work is delivered.");
-                  }}
-                  style={{ background: '#00E676', color: '#000', border: 'none', padding: '10px 16px', borderRadius: '8px', fontSize: '12px', fontWeight: 800, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
-                >
-                  📋 Copy Custom Satisfaction Message
-                </button>
-                {paidDealInfo.creator.phone && (
-                  <a
-                    href={`https://wa.me/${paidDealInfo.creator.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Hi ${paidDealInfo.creator.name}! Deal funded in Raftra Vault. Once deliverables are complete & approved, we will send your official verification token here for Team Raftra payout release!`)}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    style={{ background: 'rgba(37, 211, 102, 0.2)', border: '1px solid #25D366', color: '#25D366', padding: '10px 16px', borderRadius: '8px', fontSize: '12px', fontWeight: 700, textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '6px' }}
-                  >
-                    📲 Open Creator WhatsApp
-                  </a>
-                )}
-              </div>
-            </div>
-
-            <GlowButton variant="glow" onClick={() => setShowEmailReceiptModal(false)} style={{ width: '100%', padding: '14px', textAlign: 'center' }}>
-              Done & Return to Workspace
             </GlowButton>
           </div>
         </div>
