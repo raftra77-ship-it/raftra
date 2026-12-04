@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { LayoutDashboard, MessageCircle, DollarSign, Send, CheckCircle2, ShieldAlert, Sparkles, User, CreditCard, BadgeCheck, Activity, LogOut, FileText } from 'lucide-react';
+import { LayoutDashboard, MessageCircle, Send, ShieldAlert, Sparkles, User, CreditCard, BadgeCheck, Activity, LogOut, FileText } from 'lucide-react';
 import { GlowButton } from './GlowButton';
 import { CreatorInbox } from './inbox/CreatorInbox';
 import { CreatorBrandOpportunitiesView, CreatorApplicationsView } from './workspaces/PostedDealsWorkflow';
@@ -10,16 +9,8 @@ interface CreatorPortalProps {
 }
 
 export const CreatorPortal: React.FC<CreatorPortalProps> = ({ onLogout }) => {
-  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<'dashboard' | 'inbox' | 'brand_opportunities' | 'my_applications' | 'profile_setup' | 'payment_setup'>('dashboard');
-  const [chatMessages, setChatMessages] = useState<any[]>([]);
-  const [chatInput, setChatInput] = useState('');
-  const wsRef = useRef<WebSocket | null>(null);
-  const chatEndRef = useRef<HTMLDivElement>(null);
-
-  const [myInfluencerId, setMyInfluencerId] = useState<number | null>(null);
   const [me, setMe] = useState<any>(null);
-  const [chatWorkspaceId, setChatWorkspaceId] = useState<number>(1);
   const [profileForm, setProfileForm] = useState({ 
     avatar: '',
     recent_posts: [] as {url: string, type: string}[], 
@@ -55,42 +46,6 @@ export const CreatorPortal: React.FC<CreatorPortalProps> = ({ onLogout }) => {
     return DEFAULT_CREATOR_CARD;
   });
 
-  const [selectedBrandId, setSelectedBrandId] = useState('demo_brand');
-  const [brandList, setBrandList] = useState([
-    {
-      id: 'demo_brand',
-      workspaceId: 1,        // ← each brand entry now carries workspaceId
-      name: 'Demo Brand',
-      logo: 'https://images.unsplash.com/photo-1560179707-f14e90ef3623?auto=format&fit=crop&w=100&q=80',
-      verified: true,
-      lastMsg: '⚡ Official Proposal',
-      time: 'Just now',
-      unread: false
-    }
-  ]);
-
-  const [offerUGC, setOfferUGC] = useState(true);
-
-  const handleToggleUGC = (checked: boolean) => {
-    setOfferUGC(checked);
-    const existing = JSON.parse(localStorage.getItem('raftra_creator_card_custom') || '{}');
-    const deliverables = checked
-      ? (existing.deliverables || ['UGC Video', 'Reel', 'Story', 'Static Post']).includes('UGC Video')
-        ? (existing.deliverables || ['UGC Video', 'Reel', 'Story', 'Static Post'])
-        : ['UGC Video', ...(existing.deliverables || ['Reel', 'Story', 'Static Post'])]
-      : (existing.deliverables || ['UGC Video', 'Reel', 'Story', 'Static Post']).filter((d: string) => d !== 'UGC Video');
-
-    const updatedCard = {
-      ...cardCustomizer,
-      ...existing,
-      isUGC: checked,
-      deliverables
-    };
-    setCardCustomizer(updatedCard);
-    localStorage.setItem('raftra_creator_card_custom', JSON.stringify(updatedCard));
-    window.dispatchEvent(new Event('storage'));
-  };
-
   const [verifyForm, setVerifyForm] = useState({ username: '', niche: '', base_rate: 0 });
   const [isVerifying, setIsVerifying] = useState(false);
   const [verificationStatus, setVerificationStatus] = useState<'unverified'|'pending'|'verified'|'rejected'>('unverified');
@@ -98,9 +53,6 @@ export const CreatorPortal: React.FC<CreatorPortalProps> = ({ onLogout }) => {
   // "unverified" is the normal outcome and the creator deserves to know that rather than
   // being shown a silent failure - or, as before, a verified badge for a check that never ran.
   const [verifyMessage, setVerifyMessage] = useState<string | null>(null);
-
-  const [allBrands, setAllBrands] = useState<{id: number, name: string}[]>([]);
-  const [showDiscover, setShowDiscover] = useState(false);
 
   // Proof Submission & Human Verification State
   const [proofTokenInput, setProofTokenInput] = useState('');
@@ -257,7 +209,6 @@ export const CreatorPortal: React.FC<CreatorPortalProps> = ({ onLogout }) => {
       headers: { 'Authorization': `Bearer ${token}` }
     }).then(r => r.json()).then(data => {
       if(data && data.id) {
-        setMyInfluencerId(data.id);
         const h = String(data.handle || '').replace('@', '').trim().toLowerCase();
         setServerHandle(h);
         if (h) {
@@ -273,10 +224,6 @@ export const CreatorPortal: React.FC<CreatorPortalProps> = ({ onLogout }) => {
       }
     }).catch(() => {});
   }, []);
-
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chatMessages]);
 
   // The creator's own handle, as the server has it. Empty until Profile Setup saves one.
   const myHandle = serverHandle;
@@ -295,149 +242,22 @@ export const CreatorPortal: React.FC<CreatorPortalProps> = ({ onLogout }) => {
     list('/api/posted-deals/mine', setMyCollabs);
   }, [myHandle, activeTab]);
 
-  // Active brand’s workspaceId (determines WS room)
-  const activeBrand = brandList.find(b => b.id === selectedBrandId) || brandList[0];
-  const activeWorkspaceId = activeBrand?.workspaceId ?? 1;
+  /* The creator's side of the chat used to be built here, and none of it survived the
+     move to CreatorInbox:
 
-  // Room key matches brand formula: ws{workspaceId}_{handle}
-  const activeRoomKey = `ws${activeWorkspaceId}_${myHandle}`;
-  const creatorStorageKey = `raftra_chat_${activeRoomKey}`;
+       - a WebSocket to /ws/chat/{room}. The backend deleted that relay - unauthenticated,
+         keyed on a guessable ws{workspace}_{handle} room, storing nothing - so it failed
+         on every load and no message could ever arrive through it.
+       - initDemoBrandChat(), which wrote a whole scripted conversation with a "Demo Brand"
+         into localStorage on first open: six messages the creator had never received,
+         ending in a ₹1,000 proposal nobody had made.
+       - handleSendChat() and handleAcceptProposal(), which appended to that same
+         localStorage array, so a message lived in one browser and vanished with it.
+       - isAntiBypassViolation(), a copy of the contact-sharing check. The server now
+         refuses those messages itself (core/chat_policy.py), which is the only place that
+         can refuse them for both sides.
 
-  /* The creator-side chat socket was removed with the chat it fed.
-
-     It opened ws/chat/{room}, which the backend deleted: that relay was unauthenticated,
-     keyed on a guessable ws{workspace}_{handle} room, and stored nothing. The connection
-     therefore failed on every load - visible in the console as
-       WebSocket connection to ws://.../ws/chat/ws1_<handle> failed
-     - and no message could arrive through it. Messages now travel as rows through
-     /api/inbox, which CreatorInbox reads and writes. */
-
-
-  const initDemoBrandChat = () => {
-    const creatorName = cardCustomizer.name || 'Creator';
-    const creatorHandle = myHandle ? `@${myHandle}` : '';
-    const creatorRate = cardCustomizer.expectedPrice || '₹500 - ₹1,000';
-    // Build the storageKey from current activeRoomKey at call time
-    const currentRoomKey = `ws${1}_${myHandle}`;
-    const currentStorageKey = `raftra_chat_${currentRoomKey}`;
-
-    const initialMsgs = [
-      { sender: 'system', workspaceId: 1, text: '🔒 SECURE ESCROW END-TO-END WORKSPACE #1 ACTIVATED' },
-      { sender: 'brand', workspaceId: 1, text: `Hi ${creatorName} (${creatorHandle})! We loved your recent viral content. We're launching our new campaign and want to partner with you for a dedicated UGC video reel.` },
-      { sender: 'creator', workspaceId: 1, text: "Hey Demo Brand team! Thanks for reaching out. What exact deliverables are you expecting and what is your campaign timeline?" },
-      { sender: 'brand', workspaceId: 1, text: "We need 1 High-Quality UGC Reel (30-45 sec with product unboxing + feature demonstration) + 2 Instagram Story Swipe-ups with link tag." },
-      { sender: 'creator', workspaceId: 1, text: `Got it! My rate for 1 UGC Reel + 2 Stories is ${creatorRate}. I will deliver the first draft within 3 days after deal acceptance.` },
-      { sender: 'brand', workspaceId: 1, text: `${creatorRate} works great for us! I am sending the official deal proposal now with final deliverables & price breakdown.` },
-      { sender: 'brand', workspaceId: 1, text: JSON.stringify({ type: 'proposal', amount: 1000, deliverables: '1 UGC Reel (30-45s) + 2 Instagram Story Links' }) }
-    ];
-    setChatMessages(initialMsgs);
-    localStorage.setItem(currentStorageKey, JSON.stringify(initialMsgs));
-  };
-
-  const isAntiBypassViolation = (text: string): boolean => {
-    const lower = text.toLowerCase();
-    
-    // Obfuscated / spaced out phone numbers check (e.g. 9 8 7 6 5 4 3 2 1 0 or 9876543210)
-    const normalizedDigits = text.replace(/[^0-9]/g, '');
-    if (normalizedDigits.length >= 10 && /[6-9]\d{9}/.test(normalizedDigits)) {
-      return true;
-    }
-
-    // Hinglish, English, WhatsApp, Instagram DM, and personal chat keywords
-    const bypassKeywords = [
-      'whatsapp', 'watsapp', 'whatapp', 'whatsaap', 'wa.me', 'wa ', 'wp ', 'wpp',
-      'instagram', 'insta', 'ig dm', 'insta dm', 'dm me', 'dm pe', 'inbox me', 'inbox pe', 'direct msg', 'direct message',
-      'personal chat', 'personal msg', 'personal message', 'personal number', 'personal pe',
-      'baat kare', 'baat karte', 'baat karle', 'baat karo', 'call me', 'call kar', 'call pe',
-      'text me', 'my number', 'phone number', 'phn no', 'contact no', 'mobile no', 'number de',
-      'number send', 'number pe', 'outside chat', 'off platform', 'off-platform',
-      'gpay', 'google pay', 'paytm', 'phonepe', 'upi id', 'direct payment', 'bank transfer'
-    ];
-
-    return bypassKeywords.some(kw => lower.includes(kw));
-  };
-
-  const handleSendChat = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!chatInput.trim()) return;
-    const input = chatInput;
-    setChatInput('');
-
-    const currentMsgs = JSON.parse(localStorage.getItem(creatorStorageKey) || JSON.stringify(chatMessages));
-
-    // Anti-Bypass Guard
-    if (isAntiBypassViolation(input)) {
-      const violationMsg = {
-        sender: 'system' as const,
-        sender_type: 'system',
-        text: '🚨 CHAT BLOCKED: Anti-Bypass Policy Violation Detected! Exchanging phone numbers, social handles, or attempting off-platform contact is strictly prohibited. Your account has been reported.',
-        content: '🚨 CHAT BLOCKED: Anti-Bypass Policy Violation Detected! Exchanging phone numbers, social handles, or attempting off-platform contact is strictly prohibited. Your account has been reported.'
-      };
-      const blockedMsgs = [...currentMsgs, { sender: 'creator' as const, sender_type: 'influencer', text: input, content: input }, violationMsg];
-      setChatMessages(blockedMsgs as any);
-      localStorage.setItem(creatorStorageKey, JSON.stringify(blockedMsgs));
-      // Notify brand via WebSocket
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify(violationMsg));
-      }
-      return;
-    }
-
-    const newMsg = {
-      sender: 'creator' as const,
-      sender_type: 'influencer',
-      workspaceId: activeWorkspaceId,  // so brand side knows which workspace
-      text: input,
-      content: input
-    };
-
-    const updated = [...currentMsgs, newMsg];
-    setChatMessages(updated);
-    localStorage.setItem(creatorStorageKey, JSON.stringify(updated));
-    // Send via real WebSocket so brand receives in real-time
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify(newMsg));
-    }
-  };
-
-  const handleAcceptProposal = async (amount: number) => {
-    // Notify backend database that creator has accepted the deal & locked escrow
-    try {
-      const res = await fetch('/api/deals/mine', { headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` } });
-      const deals = await res.json();
-      if (Array.isArray(deals) && deals.length > 0) {
-        const pendingDeal = deals.find((d: any) => d.status === 'pending') || deals[0];
-        await fetch(`/api/deals/${pendingDeal.id}/accept`, { method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` } });
-      }
-    } catch (err) {
-      console.warn("Backend deal acceptance sync notice:", err);
-    }
-
-    const acceptMsg = {
-      sender: 'creator' as const,
-      sender_type: 'influencer',
-      text: JSON.stringify({ type: 'proposal_accepted', amount }),
-      content: JSON.stringify({ type: 'proposal_accepted', amount })
-    };
-    const autoDoneMsg = {
-      sender: 'system' as const,
-      sender_type: 'system',
-      text: '✨ DEAL ACCEPTED & ESCROW LOCKED! Brand will contact you on WhatsApp. Once deliverables are completed, get the satisfactory message from Brand & upload screenshot in Payment Setup for instant payout.'
-    };
-    const currentMsgs = JSON.parse(localStorage.getItem(creatorStorageKey) || JSON.stringify(chatMessages));
-    const filtered = currentMsgs.filter((m: any) => {
-      const str = m.text || m.content || '';
-      return !str.includes('proposal_accepted') && !str.includes('DEAL ACCEPTED');
-    });
-    const updated = [...filtered, acceptMsg, autoDoneMsg];
-    setChatMessages(updated);
-    localStorage.setItem(creatorStorageKey, JSON.stringify(updated));
-    // Send accept message via WebSocket so brand knows in real-time
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify(acceptMsg));
-      wsRef.current.send(JSON.stringify(autoDoneMsg));
-    }
-  };
+     Messages are rows through /api/inbox now, read and written by CreatorInbox. */
 
   const handleVerifyProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -493,38 +313,14 @@ export const CreatorPortal: React.FC<CreatorPortalProps> = ({ onLogout }) => {
     }
   };
 
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const token = localStorage.getItem('token');
-    try {
-      await fetch('/api/workspaces/influencer/me/profile', {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(profileForm)
-      });
-      alert('Profile updated successfully!');
-    } catch (e) {
-      console.error(e);
-      alert('Failed to update profile');
-    }
-  };
+  /* handleSaveProfile lived here: the same POST to
+     /api/workspaces/influencer/me/profile with the same body that the Profile Setup tab
+     already sends inline further down. Nothing called it.
 
-  const groupedChats = chatMessages.reduce((acc, msg) => {
-    const wid = msg.workspace_id || 1;
-    const wname = msg.workspace_name || 'Brand Partner';
-    if (!acc[wid]) {
-      acc[wid] = { name: wname, messages: [] };
-    }
-    acc[wid].messages.push(msg);
-    return acc;
-  }, {} as Record<number, { name: string, messages: any[] }>);
-
-  if (!groupedChats[1]) {
-    groupedChats[1] = { name: 'Brand Partner', messages: chatMessages };
-  }
-  
-  const activeChats = Object.keys(groupedChats).map(k => ({ id: Number(k) || 1, ...groupedChats[Number(k) || 1] }));
-  const currentChatMessages = groupedChats[chatWorkspaceId]?.messages || chatMessages;
+     Below it, groupedChats / activeChats / currentChatMessages bucketed chatMessages by
+     workspace to drive the old chat's brand list. CreatorInbox fetches its own threads
+     from /api/inbox, so there was nothing left to bucket - the reduce ran on an array
+     that is now always empty, and invented a "Brand Partner" entry when it was. */
 
   return (
     <div style={{ minHeight: '100vh', background: 'transparent', color: '#fff', display: 'flex', fontFamily: 'var(--font-sans)' }}>
