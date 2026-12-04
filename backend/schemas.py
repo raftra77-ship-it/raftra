@@ -187,7 +187,13 @@ class InfluencerResponse(BaseModel):
     id: int
     name: str
     handle: Optional[str] = None
-    platform: str
+    # Optional because the COLUMN is nullable (models.Influencer.platform has no
+    # nullable=False). Declared as a required str, any row without a platform made
+    # FastAPI raise ResponseValidationError and answer 500 - on /influencer/me, which
+    # meant the creator portal never learned its own handle and the inbox told the
+    # creator to add one they already had. The workspace influencer LIST shares this
+    # model, so a single such row broke that whole response too.
+    platform: Optional[str] = None
     fit_score: Optional[int] = 0
     success_rate: Optional[int] = 0
     niche: Optional[str] = None

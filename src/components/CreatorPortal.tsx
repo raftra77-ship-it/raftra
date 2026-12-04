@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LayoutDashboard, MessageCircle, DollarSign, Send, CheckCircle2, ShieldAlert, Sparkles, User, CreditCard, BadgeCheck, Activity, LogOut, FileText } from 'lucide-react';
 import { GlowButton } from './GlowButton';
+import { CreatorInbox } from './inbox/CreatorInbox';
 import { CreatorBrandOpportunitiesView, CreatorApplicationsView } from './workspaces/PostedDealsWorkflow';
 
 interface CreatorPortalProps {
@@ -105,6 +106,20 @@ export const CreatorPortal: React.FC<CreatorPortalProps> = ({ onLogout }) => {
   const [proofTokenInput, setProofTokenInput] = useState('');
   const [proofFileScreenshot, setProofFileScreenshot] = useState<string | null>(null);
   const [proofVerificationStatus, setProofVerificationStatus] = useState<'idle' | 'under_review' | 'verified_payout'>('idle');
+
+  /* Which piece of work a payout request is for.
+
+     /api/payouts/submit requires exactly one of deal_id or application_id:
+       if bool(req.deal_id) == bool(req.application_id): raise 400
+     This screen sent neither, so false == false was true and EVERY payout request
+     from the creator dashboard was rejected with "Choose the one piece of work this
+     payment is for". The backend had moved on - a request must point at work the
+     brand actually approved - and this form was still sending the old free-text
+     token shape it replaced.
+
+     The inbox knows which deal the creator pressed Request payout on, so it passes
+     the id up and it travels with the submission. */
+  const [payoutDealId, setPayoutDealId] = useState<number | null>(null);
   const [proofSubmissionToast, setProofSubmissionToast] = useState<string | null>(null);
 
   // Payout Bank Details & Tax Invoice State (Initialized empty for user setup)
@@ -188,6 +203,9 @@ export const CreatorPortal: React.FC<CreatorPortalProps> = ({ onLogout }) => {
         body: JSON.stringify({
           creator_handle: myHandle,
           creator_name: cardCustomizer.name || 'Creator',
+          // Required by the API; without it the request is refused. Null stays null
+          // rather than 0, which would read as "no deal" to the bool() check there.
+          deal_id: payoutDealId,
           screenshot_url: proofUploadedUrl || null,
           token_submitted: proofTokenInput,
           bank_account_holder: bankDetails.accountHolder,
@@ -285,95 +303,14 @@ export const CreatorPortal: React.FC<CreatorPortalProps> = ({ onLogout }) => {
   const activeRoomKey = `ws${activeWorkspaceId}_${myHandle}`;
   const creatorStorageKey = `raftra_chat_${activeRoomKey}`;
 
-  // ── Real-time WebSocket chat (creator side) ────────────────────────────
-  useEffect(() => {
-    // No handle, no room. Rooms are keyed ws{workspace}_{handle}; with the hardcoded
-    // "samairaa.r" fallback gone, an empty handle would put every creator who has not set
-    // one up into the same chat room.
-    if (!myHandle) { setChatMessages([]); return; }
-    const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    // Dev: same origin, Vite proxies /ws to the API. Production: Vercel's rewrites do not
-    // proxy WebSocket upgrades, so the socket must address the API host directly via
-    // VITE_WS_URL (e.g. wss://raftra-api.onrender.com/ws) - the same variable the agent
-    // feed uses. Without it the chat silently never connected in production.
-    const wsBase = (import.meta.env.VITE_WS_URL as string | undefined)?.replace(/\/$/, '')
-      || `${protocol}://${window.location.host}/ws`;
-    const ws = new WebSocket(`${wsBase}/chat/${activeRoomKey}`);
-    wsRef.current = ws;
+  /* The creator-side chat socket was removed with the chat it fed.
 
-    ws.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        if (data.type === 'connected') return;
-        if (data.sender && data.text !== undefined) {
-          // If message has a workspaceId we haven’t seen → auto-add that brand to inbox
-          if (data.workspaceId && data.workspaceId !== activeWorkspaceId) {
-            const incomingRoomKey = `ws${data.workspaceId}_${myHandle}`;
-            const incomingStorageKey = `raftra_chat_${incomingRoomKey}`;
-            const existing = JSON.parse(localStorage.getItem(incomingStorageKey) || '[]');
-            localStorage.setItem(incomingStorageKey, JSON.stringify([...existing, data]));
-            // Mark as unread in brand list
-            setBrandList(prev => {
-              const existsBrand = prev.find(b => b.workspaceId === data.workspaceId);
-              if (!existsBrand) {
-                return [...prev, {
-                  id: `brand_${data.workspaceId}`,
-                  workspaceId: data.workspaceId,
-                  name: `Brand #${data.workspaceId}`,
-                  logo: 'https://images.unsplash.com/photo-1560179707-f14e90ef3623?auto=format&fit=crop&w=100&q=80',
-                  verified: true,
-                  lastMsg: data.text,
-                  time: 'Just now',
-                  unread: true
-                }];
-              }
-              return prev.map(b => b.workspaceId === data.workspaceId ? { ...b, unread: true, lastMsg: data.text } : b);
-            });
-            return;
-          }
-          // Message is for the currently open brand chat
-          setChatMessages(prev => {
-            const lastMsg = prev[prev.length - 1];
-            if (lastMsg && lastMsg.sender === data.sender && lastMsg.text === data.text) {
-              return prev;
-            }
-            const updated = [...prev, data];
-            localStorage.setItem(creatorStorageKey, JSON.stringify(updated));
-            return updated;
-          });
-        }
-      } catch (err) {}
-    };
-
-    ws.onerror = (e) => console.warn('[Creator Chat WS] error:', e);
-    ws.onclose = () => console.log('[Creator Chat WS] disconnected from room:', activeRoomKey);
-
-    // Load saved messages for this brand from localStorage
-    const saved = localStorage.getItem(creatorStorageKey);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setChatMessages(parsed);
-        } else {
-          // Only show demo chat for the default Demo Brand (workspaceId=1)
-          if (activeWorkspaceId === 1) initDemoBrandChat();
-          else setChatMessages([{ sender: 'system', text: '🔒 SECURE ESCROW WORKSPACE ACTIVATED. No messages yet.' }]);
-        }
-      } catch (e) {
-        if (activeWorkspaceId === 1) initDemoBrandChat();
-        else setChatMessages([]);
-      }
-    } else {
-      if (activeWorkspaceId === 1) initDemoBrandChat();
-      else setChatMessages([{ sender: 'system', text: '🔒 SECURE ESCROW WORKSPACE ACTIVATED. No messages yet.' }]);
-    }
-
-    return () => {
-      ws.close();
-      wsRef.current = null;
-    };
-  }, [activeRoomKey, activeWorkspaceId]);
+     It opened ws/chat/{room}, which the backend deleted: that relay was unauthenticated,
+     keyed on a guessable ws{workspace}_{handle} room, and stored nothing. The connection
+     therefore failed on every load - visible in the console as
+       WebSocket connection to ws://.../ws/chat/ws1_<handle> failed
+     - and no message could arrive through it. Messages now travel as rows through
+     /api/inbox, which CreatorInbox reads and writes. */
 
 
   const initDemoBrandChat = () => {
@@ -877,209 +814,26 @@ export const CreatorPortal: React.FC<CreatorPortalProps> = ({ onLogout }) => {
         )}
 
         {/* 💬 INBOX TAB (INSTAGRAM DIRECT DM STYLE - BRAND CHATS) */}
+        {/* The brand <-> creator inbox.
+
+            This tab used to hold its own chat: a WebSocket to /ws/chat/{room} plus
+            localStorage. Both halves are gone. The backend deleted that relay - it was
+            unauthenticated and keyed on a guessable ws{workspace}_{handle} room, and it
+            stored nothing - so the socket pointed at an endpoint that no longer exists and
+            no message could ever arrive. What history showed came from localStorage, which
+            means it lived in one browser and vanished when that browser was cleared.
+
+            CreatorInbox is the replacement, and it was already written: messages are rows
+            read and written through /api/inbox, authenticated, pushed to exactly the two
+            parties. It was simply never mounted anywhere, so the working implementation sat
+            unused while the broken one was on screen. */}
         {activeTab === 'inbox' && (
-          <div style={{ width: '100%', height: 'calc(100vh - 120px)', display: 'flex', gap: '16px', background: '#0a0a0d', border: '1px solid var(--border)', borderRadius: '16px', overflow: 'hidden' }}>
-            
-            {/* Left Pane - Chat List */}
-            <div style={{ width: '320px', borderRight: '1px solid var(--border)', display: 'flex', flexDirection: 'column', background: 'rgba(255,255,255,0.01)' }}>
-              <div style={{ padding: '18px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <h3 style={{ fontSize: '16px', margin: 0, color: '#fff', fontFamily: 'var(--font-heading)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <MessageCircle size={18} color="#00E676" /> Brand Direct Messages
-                </h3>
-              </div>
-
-              <div style={{ flex: 1, overflowY: 'auto' }}>
-                {brandList.map(brand => {
-                  const isSelected = selectedBrandId === brand.id;
-                  const isDemo = brand.id === 'demo_brand';
-                  const lastMsgText = isDemo && chatMessages.length > 0
-                    ? (chatMessages[chatMessages.length - 1].text || chatMessages[chatMessages.length - 1].content || brand.lastMsg)
-                    : brand.lastMsg;
-
-                  return (
-                    <div 
-                      key={brand.id}
-                      onClick={() => {
-                        setSelectedBrandId(brand.id);
-                        // Clear unread badge when selected
-                        setBrandList(prev => prev.map(b => b.id === brand.id ? { ...b, unread: false } : b));
-                      }}
-                      style={{ 
-                        padding: '14px 18px', 
-                        cursor: 'pointer', 
-                        borderBottom: '1px solid rgba(255,255,255,0.03)',
-                        background: isSelected ? 'rgba(90,82,255,0.15)' : 'transparent',
-                        borderLeft: isSelected ? '3px solid var(--primary)' : '3px solid transparent',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '12px',
-                        transition: 'all 0.2s ease'
-                      }}
-                    >
-                      <img src={brand.logo} alt={brand.name} style={{ width: '42px', height: '42px', borderRadius: '50%', objectFit: 'cover' }} />
-                      <div style={{ flex: 1, overflow: 'hidden' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
-                          <span style={{ fontSize: '13.5px', fontWeight: 700, color: '#fff' }}>{brand.name}</span>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            {brand.unread && (
-                              <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#00E676', display: 'inline-block', flexShrink: 0 }} />
-                            )}
-                            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{brand.time}</span>
-                          </div>
-                        </div>
-                        <div style={{ fontSize: '12px', color: isSelected ? '#00E676' : 'var(--text-secondary)', fontWeight: brand.unread ? 700 : (isSelected ? 600 : 400), whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {typeof lastMsgText === 'string' && lastMsgText.includes('proposal') ? '⚡ Official Proposal' : lastMsgText}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Right Pane - Chat Window with Negotiation & Deal Card */}
-            {(() => {
-              const activeBrandChat = brandList.find(b => b.id === selectedBrandId) || brandList[0];
-              const displayMessages = chatMessages;
-
-              return (
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: '#08080a' }}>
-                  {/* Chat Header */}
-                  <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(255,255,255,0.02)' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                      <img src={activeBrandChat.logo} alt={activeBrandChat.name} style={{ width: '36px', height: '36px', borderRadius: '50%', objectFit: 'cover' }} />
-                      <div>
-                        <div style={{ fontSize: '15px', fontWeight: 700, color: '#fff' }}>{activeBrandChat.name}</div>
-                        <div style={{ fontSize: '11.5px', color: '#00E676', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                          <CheckCircle2 size={12} /> Verified Brand Partner ⚡ &bull; Workspace #{activeBrandChat.workspaceId}
-                        </div>
-                      </div>
-                    </div>
-                    {selectedBrandId === 'demo_brand' && (
-                      <button
-                        onClick={initDemoBrandChat}
-                        style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid var(--border)', borderRadius: '8px', padding: '6px 12px', color: 'var(--text-secondary)', fontSize: '11.5px', cursor: 'pointer', fontWeight: 600 }}
-                      >
-                        🔄 Reset Demo Chat Flow
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Message Feed */}
-                  <div style={{ flex: 1, padding: '20px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                    {displayMessages.map((msg: any, i: number) => {
-                  const contentStr = msg.text || msg.content || '';
-                  const isSystem = msg.sender === 'system' || msg.sender_type === 'system';
-                  if (isSystem) {
-                    return (
-                      <div key={i} style={{ textAlign: 'center', margin: '8px 0' }}>
-                        <span style={{ fontSize: '11px', color: '#00E676', background: 'rgba(0,230,118,0.1)', border: '1px solid rgba(0,230,118,0.3)', padding: '6px 16px', borderRadius: '14px', fontWeight: 700 }}>
-                          {contentStr}
-                        </span>
-                      </div>
-                    );
-                  }
-                  let parsedContent: any = null;
-                  try {
-                    if (typeof contentStr === 'string' && contentStr.trim().startsWith('{')) {
-                      parsedContent = JSON.parse(contentStr);
-                    }
-                  } catch (e) {}
-
-                  if (parsedContent && parsedContent.type === 'proposal') {
-                    return (
-                      <div key={i} style={{ alignSelf: 'center', margin: '16px 0', width: '100%', maxWidth: '480px' }}>
-                        <div style={{ background: 'linear-gradient(135deg, rgba(90,82,255,0.15), rgba(120,50,255,0.2))', border: '1.5px solid var(--primary)', padding: '22px', borderRadius: '16px', textAlign: 'center', boxShadow: '0 8px 24px rgba(90,82,255,0.2)' }}>
-                          <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--primary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '8px' }}>
-                            🤝 OFFICIAL BRAND DEAL PROPOSAL
-                          </div>
-                          <div style={{ fontSize: '32px', fontWeight: 800, color: '#fff', marginBottom: '6px' }}>
-                            ₹{(parsedContent.amount || 12000).toLocaleString()}
-                          </div>
-                          <div style={{ fontSize: '13px', color: '#00E676', fontWeight: 700, marginBottom: '16px', background: 'rgba(0,230,118,0.1)', padding: '6px 12px', borderRadius: '8px', display: 'inline-block' }}>
-                            Deliverables: {parsedContent.deliverables || '1 UGC Reel (30-45s) + 2 Instagram Stories'}
-                          </div>
-                          <div>
-                            <GlowButton variant="glow" onClick={() => handleAcceptProposal(parsedContent.amount || 12000)} style={{ width: '100%', padding: '12px', fontSize: '14px', fontWeight: 700 }}>
-                              Accept Proposal & Start Project
-                            </GlowButton>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  }
-
-                  if (parsedContent && parsedContent.type === 'proposal_accepted') {
-                    return (
-                      <div key={i} style={{ alignSelf: 'center', margin: '16px 0', width: '100%', maxWidth: '480px' }}>
-                        <div style={{ background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.4)', padding: '18px', borderRadius: '14px', textAlign: 'center', color: '#00E676' }}>
-                          <CheckCircle2 size={28} style={{ marginBottom: '6px' }} />
-                          <div style={{ fontWeight: 800, fontSize: '16px', marginBottom: '8px' }}>Deal Accepted for ₹{(parsedContent.amount || 12000).toLocaleString()}!</div>
-                          <div style={{ fontSize: '12.5px', color: 'rgba(255,255,255,0.9)', textAlign: 'left', background: 'rgba(0,0,0,0.3)', padding: '14px', borderRadius: '10px', lineHeight: 1.55 }}>
-                            <b>📲 WHAT HAPPENS NEXT:</b><br />
-                            1️⃣ <b>WhatsApp Outreach:</b> Brand will reach out directly to your registered WhatsApp number with brief & assets.<br />
-                            2️⃣ <b>Complete Deliverables:</b> Create & share the content with the Brand.<br />
-                            3️⃣ <b>Satisfactory Message:</b> Once approved by Brand, get their <b>Satisfactory Confirmation Message</b>.<br />
-                            4️⃣ <b>Claim Instant Payout:</b> Upload screenshot proof in your <b>Payment Setup</b> tab to receive your disburse!
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  }
-
-                  if (parsedContent && parsedContent.type === 'payment_complete') {
-                    return (
-                      <div key={i} style={{ alignSelf: 'center', margin: '16px 0', width: '100%', maxWidth: '480px' }}>
-                        <div style={{ background: 'rgba(255,215,0,0.12)', border: '1px solid rgba(255,215,0,0.4)', padding: '16px', borderRadius: '14px', textAlign: 'center', color: '#ffd700' }}>
-                          <DollarSign size={28} style={{ marginBottom: '6px' }} />
-                          <div style={{ fontWeight: 800, fontSize: '16px' }}>Escrow Payment Deposited! 🟢</div>
-                          <div style={{ fontSize: '12px', color: 'rgba(255,255,255,0.85)', marginTop: '4px' }}>₹{((parsedContent.amount || 12000) * 0.9).toLocaleString()} (90% net payout) is now locked in Raftra Vault for you.</div>
-                        </div>
-                      </div>
-                    );
-                  }
-
-                  const isMe = msg.sender === 'creator' || msg.sender_type === 'influencer';
-                  return (
-                    <div key={i} style={{ alignSelf: isMe ? 'flex-end' : 'flex-start', maxWidth: '70%' }}>
-                      <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px', textAlign: isMe ? 'right' : 'left' }}>
-                        {isMe ? `You (${cardCustomizer.name || myHandle || 'creator'})` : activeBrandChat.name}
-                      </div>
-                      <div style={{ 
-                        background: isMe ? 'linear-gradient(135deg, #5A52FF, #7832FF)' : 'rgba(255,255,255,0.06)', 
-                        padding: '12px 16px', 
-                        borderRadius: isMe ? '16px 16px 4px 16px' : '16px 16px 16px 4px',
-                        color: '#fff',
-                        fontSize: '13px',
-                        lineHeight: '1.45'
-                      }}>
-                        {contentStr}
-                      </div>
-                    </div>
-                  );
-                })}
-                <div ref={chatEndRef} />
-              </div>
-
-              {/* Chat Input Bar */}
-              <form onSubmit={handleSendChat} style={{ padding: '16px 20px', borderTop: '1px solid var(--border)', background: '#0a0a0d', display: 'flex', gap: '12px', alignItems: 'center' }}>
-                <input
-                  type="text"
-                  placeholder={`Message ${activeBrandChat.name}...`}
-                  value={chatInput}
-                  onChange={e => setChatInput(e.target.value)}
-                  style={{ flex: 1, padding: '12px 16px', background: 'rgba(255,255,255,0.05)', border: '1px solid var(--border)', borderRadius: '24px', color: '#fff', outline: 'none', fontSize: '13px' }}
-                />
-                <GlowButton variant="glow" type="submit" style={{ borderRadius: '50%', width: '42px', height: '42px', padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <Send size={16} />
-                </GlowButton>
-              </form>
-            </div>
-          );
-        })()}
-
-      </div>
-    )}
+          <CreatorInbox
+            handle={myHandle}
+            onOpenProfileSetup={() => setActiveTab('profile_setup')}
+            onRequestPayout={(dealId) => { setPayoutDealId(dealId); setActiveTab('payment_setup'); }}
+          />
+        )}
 
         {/* 👤 PROFILE SETUP TAB (LIVE CARD PREVIEW & PROFILE PHOTO / LINK EDITOR) */}
         {activeTab === 'profile_setup' && (
