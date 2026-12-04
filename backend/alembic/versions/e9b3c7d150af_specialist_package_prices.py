@@ -52,8 +52,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index(op.f('ix_specialist_package_prices_slug'),
-                  table_name='specialist_package_prices')
-    op.drop_index(op.f('ix_specialist_package_prices_id'),
-                  table_name='specialist_package_prices')
-    op.drop_table('specialist_package_prices')
+    """Indexes only, for the reason upgrade() checks has_table(): create_all() may have
+    built this table before the revision ran, in which case upgrade() added nothing and
+    dropping it here would remove something this revision never made. The policy on it
+    belongs to c9f3a1b47de2 and is dropped by that revision's downgrade."""
+    op.execute('DROP INDEX IF EXISTS ix_specialist_package_prices_slug')
+    op.execute('DROP INDEX IF EXISTS ix_specialist_package_prices_id')

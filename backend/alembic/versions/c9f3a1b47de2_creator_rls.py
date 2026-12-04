@@ -321,6 +321,27 @@ def upgrade() -> None:
     # the asymmetry a plain "RLS off" could not express.
     _policy("plans", "true", "app_is_admin()")
 
+    # The specialist package prices: the same kind of thing as plans, and the same
+    # asymmetry - every signed-in brand reads them to see what a package costs
+    # (WorkspaceSocial.tsx), and only an administrator edits them
+    # (AdminDashboard.tsx).
+    #
+    # This one is not optional housekeeping. The table is created by
+    # _reconcile_missing_columns() at the top of THIS revision - no revision had ever
+    # built it - and on Supabase that CREATE TABLE fires ensure_rls, which enables RLS
+    # and writes no policy. So the revision created a table, had RLS switched on
+    # underneath it, and then failed its own guard at the end with
+    #   RLS is enabled with no policy on: specialist_package_prices
+    # rolling the whole upgrade back. Replaying the deployed database's shape locally
+    # (at a7d2e05f9c14, with create_all's extra tables and RLS enabled on every table
+    # that has no policy) reproduces exactly that, and it is why the chain head could
+    # not move past a7d2e05f9c14.
+    op.execute("ALTER TABLE IF EXISTS specialist_package_prices "
+               "ENABLE ROW LEVEL SECURITY")
+    op.execute("ALTER TABLE IF EXISTS specialist_package_prices "
+               "FORCE ROW LEVEL SECURITY")
+    _policy("specialist_package_prices", "true", "app_is_admin()")
+
     # Not a creator change: a brand table that was left out by accident.
     #
     # a7d2e05f9c14 gave the workspace policy to github_connections, google_ads_connections,
@@ -410,7 +431,7 @@ def downgrade() -> None:
         op.execute("CREATE POLICY tenant_isolation ON %s "
                    "USING (%s) WITH CHECK (%s)" % (table, WS, WS))
 
-    for table in POLICYLESS:
+    for table in POLICYLESS + ["specialist_package_prices"]:
         op.execute("DROP POLICY IF EXISTS tenant_isolation ON %s" % table)
     op.execute("""
         DO $$ BEGIN
