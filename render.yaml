@@ -41,6 +41,21 @@ services:
         sync: false
       - key: JWT_SECRET_KEY
         sync: false
+
+      # Who may open the admin console, the payout desk and the activity log: these
+      # addresses and nobody else. Comma separated.
+      #
+      # Set it here rather than in the database so the set of people who can read
+      # every creator's bank details changes where the deployment is configured, not
+      # with an UPDATE. Removing someone takes effect on the next request.
+      #
+      # LEAVING IT UNSET LOCKS EVERYONE OUT, deliberately - the gate fails closed, so
+      # a forgotten variable costs you the console rather than handing it to every
+      # signed-in account. Every admin route then answers 404, which is
+      # indistinguishable from a typo, so check /api/admin/summary -> admin_access if
+      # the console seems to have disappeared.
+      - key: ADMIN_EMAILS
+        sync: false
       # Encrypts connector credentials at rest. Must match backend/.env exactly — if this
       # differs from the key a row was written with, that connection cannot be decrypted
       # and the customer has to reconnect.

@@ -1,15 +1,25 @@
-"""The admin console is admin-only, and the activity log it reads is too.
+"""The operator surface belongs to the addresses in ADMIN_EMAILS, and to nobody else.
 
-/api/admin/activity returns the whole platform's sign-in history: every account's email,
-what they did and the IP they did it from. Nothing else in the product shows one user
-another user's activity, so the gate on this route is the only thing standing between a
-signed-in brand and everyone else's. It is asserted here per route and per role rather
-than trusted to the one `require_admin` call being present, because that call going
-missing from a new endpoint is exactly the mistake this file exists to catch.
+Three things are asserted here, and the second is the one that is easy to get wrong.
 
-Roles are supplied by overriding the route dependency, so what is under test is the
-Python gate on its own, the same arrangement test_chat_authz.py uses and for the same
-reason: a failure here must not be masked by RLS refusing the row anyway.
+1. A user cannot reach it. Not a brand, not a creator, not an account holding some other
+   role, not an anonymous caller. The routes answer 404, the same as a path that does not
+   exist, so the API never confirms this surface is there.
+
+2. The database no longer decides. An account whose users.role is literally 'admin' is
+   refused unless its address is on the list, and an account on the list gets in while its
+   role is plain 'brand'. That column used to be the gate; moving off it was the point,
+   because the set of people who can read every creator's bank details should not be one
+   stray UPDATE away from changing - and because granting the role also hands out
+   app_is_admin(), the arm in eighteen RLS policies that sees every tenant's rows.
+
+3. It fails closed. An empty or unset ADMIN_EMAILS means nobody, not everybody. A
+   deployment that forgets the variable locks the operator out, which is recoverable; the
+   other way round opens the payout desk to every signed-in account, which is not.
+
+Roles are supplied by overriding the route dependency, so what is under test is the Python
+gate on its own - the same arrangement test_chat_authz.py uses, and for the same reason: a
+failure here must not be masked by RLS refusing the row anyway.
 
     RLS_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/raftra_rls_test \
         python -m pytest test_admin_authz.py -v
@@ -44,12 +54,15 @@ import auth                                                          # noqa: E40
 import database                                                      # noqa: E402
 import models                                                        # noqa: E402
 
-BRAND, CREATOR, ADMIN, ODD_ROLE = 7001, 7002, 7003, 7004
-NON_ADMINS = (BRAND, CREATOR, ODD_ROLE)
+BRAND, CREATOR, OPERATOR, ODD_ROLE, ROLE_ADMIN = 7001, 7002, 7003, 7004, 7005
+REFUSED = (BRAND, CREATOR, ODD_ROLE, ROLE_ADMIN)
+
+OPERATOR_EMAIL = "admingate.operator@t.invalid"
 
 # Every route on the admin router that reads data. Parametrised so a new one added without
 # require_admin fails here rather than shipping open.
-READ_ROUTES = ("/api/admin/users", "/api/admin/summary", "/api/admin/activity")
+READ_ROUTES = ("/api/admin/me", "/api/admin/users", "/api/admin/summary",
+               "/api/admin/activity")
 
 _engine = sa.create_engine(DSN.replace("postgresql://", "postgresql+psycopg2://", 1))
 Session = sessionmaker(bind=_engine)
@@ -60,7 +73,7 @@ _session = None
 def seeded():
     global _session
     s = _session = Session()
-    ids = (BRAND, CREATOR, ADMIN, ODD_ROLE)
+    ids = (BRAND, CREATOR, OPERATOR, ODD_ROLE, ROLE_ADMIN)
 
     def wipe():
         s.execute(sa.text("DELETE FROM auth_events WHERE user_id IN :v"), {"v": ids})
@@ -72,11 +85,17 @@ def seeded():
         "INSERT INTO users (id,email,role,is_active) VALUES "
         "(:b,'admingate.brand@t.invalid','brand',true),"
         "(:c,'admingate.creator@t.invalid','creator',true),"
-        "(:a,'admingate.admin@t.invalid','admin',true),"
+        # The operator is deliberately role 'brand'. If the gate still consulted the
+        # column this user would be refused, and the suite would say so.
+        "(:op,:opmail,'brand',true),"
         # Not a role the app can produce. A gate written as "not a creator" rather than
-        # "is an admin" would let this through.
-        "(:o,'admingate.other@t.invalid','viewer',true)"),
-        {"b": BRAND, "c": CREATOR, "a": ADMIN, "o": ODD_ROLE})
+        # "is on the list" would let this through.
+        "(:o,'admingate.other@t.invalid','viewer',true),"
+        # role='admin' in the database and NOT on the allowlist: the case the move off the
+        # column exists to cover.
+        "(:ra,'admingate.rolehaver@t.invalid','admin',true)"),
+        {"b": BRAND, "c": CREATOR, "op": OPERATOR, "opmail": OPERATOR_EMAIL,
+         "o": ODD_ROLE, "ra": ROLE_ADMIN})
     now = datetime.datetime.utcnow()
     s.execute(sa.text(
         "INSERT INTO auth_events (user_id,email,event_type,detail,ip_address,created_at)"
@@ -88,6 +107,13 @@ def seeded():
     yield
     wipe()
     s.close()
+
+
+@pytest.fixture(autouse=True)
+def allowlist(monkeypatch):
+    """The deployment's ADMIN_EMAILS, as the server would hold it. Spacing and case are
+    deliberately untidy: the value is typed into a dashboard by a person."""
+    monkeypatch.setenv("ADMIN_EMAILS", "  AdminGate.Operator@T.Invalid , spare@t.invalid ")
 
 
 def client_as(user_id):
@@ -104,43 +130,83 @@ def client_as(user_id):
     return TestClient(app, raise_server_exceptions=False)
 
 
-# ------------------------------------------------------------------ the gate
+# ------------------------------------------------------------------ who is refused
 
 @pytest.mark.parametrize("route", READ_ROUTES)
-@pytest.mark.parametrize("user_id", NON_ADMINS)
-def test_a_non_admin_is_refused(route, user_id):
+@pytest.mark.parametrize("user_id", REFUSED)
+def test_anyone_not_on_the_list_gets_a_404(route, user_id):
     r = client_as(user_id).get(route)
-    assert r.status_code == 403, f"{route} answered {r.status_code} to a non-admin"
-    # The refusal must not leak the thing it is refusing.
+    assert r.status_code == 404, f"{route} answered {r.status_code}"
+    # 404 is the point: a 403 would confirm there is something here.
+    assert r.json() == {"detail": "Not Found"}
     assert "@t.invalid" not in r.text
-
-
-@pytest.mark.parametrize("route", READ_ROUTES)
-def test_an_admin_is_allowed(route):
-    r = client_as(ADMIN).get(route)
-    assert r.status_code == 200, r.text
 
 
 @pytest.mark.parametrize("route", READ_ROUTES)
 def test_no_identity_is_refused(route):
     """No dependency override and no header: get_current_user runs for real and 401s."""
     r = client_as(None).get(route)
-    assert r.status_code == 401, f"{route} answered {r.status_code} to an anonymous caller"
+    assert r.status_code == 401, f"{route} answered {r.status_code}"
 
 
-def test_the_price_endpoints_are_admin_only():
+def test_the_database_role_grants_nothing():
+    """users.role = 'admin' without being on the list is refused on every route."""
+    c = client_as(ROLE_ADMIN)
+    assert _session.get(models.User, ROLE_ADMIN).role == "admin"
+    for route in READ_ROUTES:
+        assert c.get(route).status_code == 404, route
+
+
+def test_the_price_endpoints_are_restricted_too():
     """These write, so they are worth naming separately from the reads above."""
-    for user_id in NON_ADMINS:
+    for user_id in REFUSED:
         c = client_as(user_id)
         assert c.put("/api/admin/specialist-packages/seo",
-                     json={"price_label": "free"}).status_code == 403
-        assert c.delete("/api/admin/specialist-packages/seo").status_code == 403
+                     json={"price_label": "free"}).status_code == 404
+        assert c.delete("/api/admin/specialist-packages/seo").status_code == 404
+
+
+# ------------------------------------------------------------------ who is allowed
+
+@pytest.mark.parametrize("route", READ_ROUTES)
+def test_an_address_on_the_list_is_allowed(route):
+    r = client_as(OPERATOR).get(route)
+    assert r.status_code == 200, r.text
+
+
+def test_the_list_decides_regardless_of_role():
+    """The operator's account is role 'brand'. It gets in because of its address."""
+    assert _session.get(models.User, OPERATOR).role == "brand"
+    assert client_as(OPERATOR).get("/api/admin/me").json() == {
+        "is_admin": True, "email": OPERATOR_EMAIL}
+
+
+@pytest.mark.parametrize("value", ["", "   ", None])
+def test_an_empty_allowlist_means_nobody(monkeypatch, value):
+    """Fails closed. A deployment that forgets the variable locks the operator out rather
+    than opening the payout desk to everyone."""
+    if value is None:
+        monkeypatch.delenv("ADMIN_EMAILS", raising=False)
+    else:
+        monkeypatch.setenv("ADMIN_EMAILS", value)
+    assert client_as(OPERATOR).get("/api/admin/activity").status_code == 404
+    assert auth.admin_access_status()["configured"] is False
+
+
+def test_the_summary_reports_whether_the_list_is_configured():
+    """An unset allowlist is otherwise invisible: every route just 404s, which looks
+    exactly like a typo."""
+    d = client_as(OPERATOR).get("/api/admin/summary").json()
+    assert d["admin_access"]["configured"] is True
+    assert d["admin_access"]["count"] == 2
+    # Never who is on it.
+    assert "@t.invalid" not in str(d["admin_access"])
 
 
 # ------------------------------------------------------------------ what it returns
 
 def test_activity_reports_the_seeded_events():
-    d = client_as(ADMIN).get("/api/admin/activity?days=30").json()
+    d = client_as(OPERATOR).get("/api/admin/activity?days=30").json()
     assert d["all_time_totals"].get("register", 0) >= 1
     assert d["all_time_totals"].get("login", 0) >= 1
     assert d["all_time_totals"].get("login_failed", 0) >= 1
@@ -149,7 +215,7 @@ def test_activity_reports_the_seeded_events():
 
 def test_every_day_in_the_window_is_present():
     """Including the empty ones: a chart with gaps reads as missing data, not a quiet day."""
-    d = client_as(ADMIN).get("/api/admin/activity?days=14").json()
+    d = client_as(OPERATOR).get("/api/admin/activity?days=14").json()
     assert d["days"] == 14
     assert len(d["daily"]) == 14
     assert [x["date"] for x in d["daily"]] == sorted(x["date"] for x in d["daily"])
@@ -160,12 +226,13 @@ def test_every_day_in_the_window_is_present():
 def test_the_window_is_clamped(asked, expected):
     """?days is in the URL, so it is user input: a huge value would ask Postgres to group
     the whole table, and a zero or negative one would produce an empty range."""
-    assert client_as(ADMIN).get(f"/api/admin/activity?days={asked}").json()["days"] == expected
+    d = client_as(OPERATOR).get(f"/api/admin/activity?days={asked}").json()
+    assert d["days"] == expected
 
 
 def test_both_user_counts_are_reported():
     """users_total and users_with_register_event are returned together on purpose: accounts
     created before the audit log existed have no register event, and showing only the
     second would under-report how many people have signed up."""
-    d = client_as(ADMIN).get("/api/admin/activity").json()
+    d = client_as(OPERATOR).get("/api/admin/activity").json()
     assert d["users_total"] >= d["users_with_register_event"]

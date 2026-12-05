@@ -2,8 +2,9 @@
 
 The admin page called /api/auth/users, which does not exist, and its "Add User" button only
 appended a row to local state - so the page showed an empty user list and a user that was never
-created. Everything here requires role == "admin". Nothing in the app grants that role; it is
-set deliberately with backend/scripts/grant_admin.py by someone with server access.
+created. Everything here is restricted to the addresses in ADMIN_EMAILS - see
+auth.is_platform_admin - and answers 404 to everyone else, so the API never admits
+that this surface exists to an account that may not use it.
 """
 import datetime
 from typing import Optional
@@ -20,14 +21,25 @@ import payments
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 
+# 404 rather than 403, and the same body FastAPI gives for a route that does not
+# exist. A 403 is an answer: it tells whoever asked that there is something here,
+# worth coming back to. Nothing in the product links to /admin, so the only people
+# who know these paths are the ones who should.
+_NOT_FOUND = HTTPException(status_code=404, detail="Not Found")
+
+
 def require_admin(user: models.User) -> None:
-    if (user.role or "") != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required.")
+    if not auth.is_platform_admin(user):
+        raise _NOT_FOUND
 
 
 @router.get("/me")
 def admin_me(current_user: models.User = Depends(auth.get_current_user)):
-    return {"is_admin": (current_user.role or "") == "admin", "email": current_user.email}
+    """Whether this caller may open the console. 404 when they may not, so the
+    answer is indistinguishable from the route not being there - the page uses the
+    status, not the body, to decide what to render."""
+    require_admin(current_user)
+    return {"is_admin": True, "email": current_user.email}
 
 
 @router.get("/users")
@@ -73,6 +85,10 @@ def summary(db: Session = Depends(database.get_db),
         # ENABLE_RLS is set. enter_tenant_scope falls back silently by design, so
         # those two can disagree and nothing outside the log would show it.
         "rls_config": database.rls_status(),
+        # Whether anyone can reach this surface at all. An empty allowlist locks
+        # the operator out, and the only place that would otherwise show is a
+        # 404 that looks exactly like a typo.
+        "admin_access": auth.admin_access_status(),
     }
 
 

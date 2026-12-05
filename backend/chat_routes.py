@@ -62,7 +62,9 @@ def _authorise_conversation(db: Session, user: models.User, workspace_id: int,
             models.Influencer.user_id == user.id).first()
         if inf:
             return "influencer"
-    elif user.role == "admin":
+    # Reading any brand<->creator conversation is an operator power, so it follows the
+    # allowlist rather than the role column, like the console and the payout desk.
+    if auth.is_platform_admin(user):
         return "admin"
     raise HTTPException(status_code=403, detail="Not authorized")
 

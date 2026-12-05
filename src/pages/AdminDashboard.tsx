@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Users2, CreditCard, Cpu, ShieldAlert, RefreshCw, Tag, Activity } from 'lucide-react';
+import { Users2, CreditCard, Cpu, RefreshCw, Tag, Activity } from 'lucide-react';
 import { SPECIALIST_PACKAGES } from '../data/specialistPackages';
 import '../App.css';
 
@@ -48,19 +48,16 @@ const when = (v?: string | null) => {
 
 const panel = { background: 'var(--bg-secondary)', borderRadius: '12px', border: '1px solid var(--border)', padding: '20px' } as const;
 
+/* Rendered only for someone the server has already allowed in: AdminRoute in main.tsx
+   asks /api/admin/me first and draws the landing page instead for anyone else, so this
+   component no longer carries its own 'signed out' and 'access denied' states.
+
+   Removing them was the point rather than a tidy-up. The denied state used to read
+   "This account is not an admin. The role is granted on the server with python
+   scripts/grant_admin.py <email>" above a header reading ADMIN CONTROL PANEL - so any
+   signed-in user who typed /admin was told that an operator console exists, what it is
+   called, and the exact mechanism that opens it. */
 export function AdminDashboard() {
-  const [access, setAccess] = useState<'loading' | 'signed_out' | 'denied' | 'ok'>('loading');
-
-  useEffect(() => {
-    fetch('/api/admin/me', { headers: authHeaders() })
-      .then(async r => {
-        if (r.status === 401) return setAccess('signed_out');
-        const d = await r.json().catch(() => ({}));
-        setAccess(r.ok && d.is_admin ? 'ok' : 'denied');
-      })
-      .catch(() => setAccess('denied'));
-  }, []);
-
   return (
     <div className="dashboard-container" style={{ background: 'transparent', minHeight: '100vh', color: 'white', display: 'flex', flexDirection: 'column' }}>
       <header className="dashboard-header" style={{ padding: '16px 24px', borderBottom: '1px solid var(--border)' }}>
@@ -71,27 +68,7 @@ export function AdminDashboard() {
       </header>
 
       <main style={{ padding: '24px', maxWidth: '1100px', margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
-        {access === 'loading' && <div style={{ color: 'var(--text-secondary)' }}>Checking access…</div>}
-
-        {(access === 'signed_out' || access === 'denied') && (
-          <div style={{ ...panel, display: 'flex', gap: '14px', alignItems: 'flex-start' }}>
-            <ShieldAlert size={22} color="#FFB300" style={{ flexShrink: 0 }} />
-            <div>
-              <h2 style={{ margin: '0 0 6px', fontSize: '18px' }}>{access === 'signed_out' ? 'Sign in required' : 'Admin access required'}</h2>
-              <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '13px', lineHeight: 1.6 }}>
-                {access === 'signed_out'
-                  ? 'Sign in with an admin account, then open this page again.'
-                  : 'This account is not an admin. The role is granted on the server with "python scripts/grant_admin.py <email>"; sign in again afterwards.'}
-              </p>
-              {access === 'signed_out' && (
-                <a href="/login" style={{ display: 'inline-block', marginTop: '12px', color: '#8B85FF', fontWeight: 700 }}>Go to sign in →</a>
-              )}
-            </div>
-          </div>
-        )}
-
-        {access === 'ok' && (
-          <>
+        <>
             <h1 style={{ fontSize: '28px', fontFamily: 'var(--font-heading)', marginBottom: '24px' }}>System administration</h1>
             <Summary />
             <div style={{ ...panel, marginTop: '24px' }}>
@@ -127,7 +104,6 @@ export function AdminDashboard() {
               <UserList />
             </div>
           </>
-        )}
       </main>
     </div>
   );

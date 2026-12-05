@@ -38,6 +38,21 @@ import models                                                        # noqa: E40
 BRAND, OTHER_BRAND = 8001, 8002
 CREATOR, OTHER_CREATOR = 8101, 8102
 ADMIN, ODD_ROLE = 8200, 8300
+
+# Reading anyone's conversation is an operator power, and operators are the
+# addresses in ADMIN_EMAILS - not accounts holding users.role = 'admin', which
+# decides nothing in Python any more. Seeded here so this suite states the rule it
+# depends on rather than inheriting whatever the environment happens to hold.
+ADMIN_EMAIL = "a@t.invalid"
+
+
+@pytest.fixture(autouse=True)
+def _operator_allowlist(monkeypatch):
+    """Per test, not at import. pytest imports every module during collection, so a
+    module-level os.environ assignment is simply whichever suite was collected last -
+    which silently un-listed this one's operator and failed a test in a different file."""
+    monkeypatch.setenv("ADMIN_EMAILS", ADMIN_EMAIL)
+
 TEN = uuid.UUID("cccccccc-0000-4000-8000-000000000003")
 TEN2 = uuid.UUID("dddddddd-0000-4000-8000-000000000004")
 WS, WS2 = 8010, 8020
@@ -149,9 +164,16 @@ def test_a_role_that_is_neither_brand_nor_creator_is_refused():
     assert client_as(ODD_ROLE).get(f"/api/chat/{WS}/{INF}").status_code == 403
 
 
-def test_admin_may_read():
+def test_an_operator_may_read():
+    """On the allowlist, so the whole thread is readable."""
     r = client_as(ADMIN).get(f"/api/chat/{WS}/{INF}")
     assert r.status_code == 200, r.text
+
+
+def test_the_admin_role_alone_does_not_open_a_conversation(monkeypatch):
+    """The same account, still users.role = 'admin', with the allowlist empty."""
+    monkeypatch.delenv("ADMIN_EMAILS", raising=False)
+    assert client_as(ADMIN).get(f"/api/chat/{WS}/{INF}").status_code == 403
 
 
 # ------------------------------------------------------------------ sending

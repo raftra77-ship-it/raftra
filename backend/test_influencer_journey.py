@@ -48,6 +48,19 @@ import workspace_routes                                              # noqa: E40
 
 BRAND, CREATOR, RIVAL = 5001, 5101, 5102
 ADMINU = 5200
+
+# The operator surface is gated on ADMIN_EMAILS now, not on users.role. This account
+# is seeded with both so the journey reads as it did, but the address is what counts.
+ADMIN_EMAIL = "ja@example.com"
+
+
+@pytest.fixture(autouse=True)
+def _operator_allowlist(monkeypatch):
+    """Per test, not at import. pytest imports every module during collection, so a
+    module-level os.environ assignment is simply whichever suite was collected last -
+    which silently un-listed this one's operator and failed a test in a different file."""
+    monkeypatch.setenv("ADMIN_EMAILS", ADMIN_EMAIL)
+
 TEN = uuid.UUID("ffffffff-0000-4000-8000-000000000006")
 WS = 5010
 INF, INF_RIVAL = 5110, 5120

@@ -8,7 +8,7 @@ a free-text token with no link to anything, so a request could be filed for work
 exist, and the admin desk had no amount to check it against.
 
 Every route requires a signed-in user; creators see and file only their own requests, and the
-review routes require role == "admin" (granted only by backend/scripts/grant_admin.py).
+review routes are restricted to the addresses in ADMIN_EMAILS (auth.is_platform_admin).
 
 No money moves in this file. Approving records the decision; "paid" is recorded only with the
 reference of a transfer that was actually made.
@@ -53,8 +53,11 @@ def _my_handles(db: Session, user: models.User) -> set:
 
 
 def _require_admin(user: models.User):
-    if (user.role or "") != "admin":
-        raise HTTPException(status_code=403, detail="Payout review is restricted to admins.")
+    """The same allowlist the console uses: these routes read creator bank
+    details, so they belong to exactly the people who run the platform and to no
+    account that merely holds a role in the database."""
+    if not auth.is_platform_admin(user):
+        raise HTTPException(status_code=404, detail="Not Found")
 
 
 def _mask_account(number: Optional[str]) -> Optional[str]:

@@ -1,7 +1,18 @@
-"""Grant or revoke the admin role for one account.
+"""Grant or revoke the users.role = 'admin' database flag for one account.
 
-Admin can read every creator's bank details and record payouts as paid, so nothing in the app
-hands it out. Run this from the backend directory with the production DATABASE_URL loaded:
+THIS NO LONGER OPENS THE ADMIN CONSOLE. The console, the payout desk and the chat
+override are gated on ADMIN_EMAILS in the server environment (auth.is_platform_admin),
+and nothing in Python reads users.role for authorisation any more. To give someone the
+operator surface, add their address to ADMIN_EMAILS in the deployment settings - not
+here.
+
+What this still does is set the flag app_is_admin() reads, which is an OR arm in
+eighteen RLS policies: an account holding it can see every tenant's rows at the
+database level once ENABLE_RLS is on. That is a bigger grant than the console and a
+separate decision, which is exactly why the two were pulled apart. In the normal case
+no account should hold it.
+
+Run this from the backend directory with the production DATABASE_URL loaded:
 
     python scripts/grant_admin.py you@company.com
     python scripts/grant_admin.py you@company.com --revoke

@@ -205,6 +205,58 @@ def _log_auth_event(db: Session, event_type: str, user: models.User = None,
         db.rollback()
         print(f"Failed to log auth event ({event_type}): {e}")
 
+# --------------------------------------------------------------- platform administrators
+#
+# Who may open the admin console, the payout desk and the rest of the operator surface:
+# the people named in ADMIN_EMAILS, and nobody else.
+#
+# This used to be users.role == "admin", a column. The column is a poor place for it:
+#   - it is in the same database the application writes to all day, so the set of people
+#     who can read every creator's bank details was one stray UPDATE away from changing;
+#   - granting it to let someone use the console also handed them app_is_admin(), the arm
+#     in eighteen RLS policies that sees every tenant's rows - far more than the console;
+#   - and taking it away again meant a database change rather than an environment one.
+#
+# An environment variable is the right shape: it is set where the deployment is
+# configured, it is not reachable from any request, and adding or removing a person is a
+# dashboard edit with no deploy and no SQL.
+#
+# FAILS CLOSED. Unset or empty means nobody is an administrator - not everybody. A
+# misconfigured deployment therefore locks the operator out, which is recoverable, rather
+# than opening the payout desk to every signed-in account, which is not.
+#
+# users.role is deliberately NOT consulted here. Nothing in Python reads it for
+# authorisation any more, so there is no reason for any account to hold "admin" - see
+# scripts/grant_admin.py, which now exists only for the database-level arm.
+
+
+def platform_admin_emails() -> set:
+    """The allowlist, normalised. Comma or whitespace separated."""
+    raw = (os.getenv("ADMIN_EMAILS") or "").replace(",", " ")
+    return {e.strip().lower() for e in raw.split() if e.strip()}
+
+
+def is_platform_admin(user) -> bool:
+    allowed = platform_admin_emails()
+    if not allowed:
+        return False
+    return (getattr(user, "email", "") or "").strip().lower() in allowed
+
+
+def admin_access_status() -> dict:
+    """For /api/admin/summary: whether the allowlist is configured, never who is on it."""
+    n = len(platform_admin_emails())
+    return {
+        "configured": bool(n),
+        "count": n,
+        "detail": ("ADMIN_EMAILS is not set, so no account can reach the operator "
+                   "surface. Set it in the deployment environment."
+                   if not n else
+                   "%d address%s may reach the operator surface."
+                   % (n, "" if n == 1 else "es")),
+    }
+
+
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(database.get_db)):
     if not token:
         raise HTTPException(
