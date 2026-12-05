@@ -88,22 +88,7 @@ export const CreatorInbox: React.FC<{
   const selectedRef = React.useRef<number | null>(null);
   selectedRef.current = selected;
 
-  useEffect(() => {
-    loadThreads();
-    const t = setInterval(() => { if (document.visibilityState === 'visible') loadThreads(); }, 20000);
-    return () => clearInterval(t);
-  }, [loadThreads]);
-
-  useEffect(() => {
-    setDetail(null);
-    setError(null);
-    if (selected === null) return;
-    loadThread(selected);
-    const t = setInterval(() => { if (document.visibilityState === 'visible') loadThread(selected); }, 20000);
-    return () => clearInterval(t);
-  }, [selected, loadThread]);
-
-  useLiveEvents(event => {
+  const { live } = useLiveEvents(event => {
     if (event.type === 'chat_message' && event.message) {
       const m = event.message as ChatMessageItem;
       if (m.workspace_id === selectedRef.current) {
@@ -117,6 +102,33 @@ export const CreatorInbox: React.FC<{
       else loadThreads();
     }
   }, Boolean(handle));
+
+  useEffect(() => { loadThreads(); }, [loadThreads]);
+
+  useEffect(() => {
+    setDetail(null);
+    setError(null);
+    if (selected === null) return;
+    loadThread(selected);
+  }, [selected, loadThread]);
+
+  // The socket is the delivery path and this poll is the backstop - until the socket is
+  // down, when the poll becomes the only way a message can arrive. Twenty seconds of that
+  // is what "messages take forever" feels like, so it tightens while the socket is away
+  // and relaxes once it is back. Hidden tabs still poll at neither rate.
+  //
+  // The sidebar's thread list is the slower of the two: loadThread refreshes it anyway
+  // whenever a conversation is open, so the open conversation below is what gets tightened.
+  useEffect(() => {
+    const t = setInterval(() => { if (document.visibilityState === 'visible') loadThreads(); }, live ? 20000 : 10000);
+    return () => clearInterval(t);
+  }, [loadThreads, live]);
+
+  useEffect(() => {
+    if (selected === null) return;
+    const t = setInterval(() => { if (document.visibilityState === 'visible') loadThread(selected); }, live ? 20000 : 5000);
+    return () => clearInterval(t);
+  }, [selected, loadThread, live]);
 
   const send = async (e: React.FormEvent) => {
     e.preventDefault();

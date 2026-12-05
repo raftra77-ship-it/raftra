@@ -1,10 +1,25 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { liveSocketUrl } from '../utils/liveSocket';
 
 export interface LiveEvent {
   type: string;
   [key: string]: any;
+}
+
+export interface LiveStatus {
+  /**
+   * Whether live events are actually in hand.
+   *
+   * False only when this screen wants them and is not getting them - the socket is
+   * closed, or between reconnect attempts. That is the case worth knowing about,
+   * because it is the moment a screen's fallback poll stops being a safety net and
+   * becomes the only way a message can arrive at all.
+   *
+   * True while the socket is open, and also true when `enabled` is false: a screen that
+   * deliberately switched the socket off is not missing anything to make up for.
+   */
+  live: boolean;
 }
 
 // The address rule, and the warning when it is wrong, live in utils/liveSocket.ts - this
@@ -18,13 +33,20 @@ const liveUrl = liveSocketUrl;
  *
  * Reconnects with backoff. Screens using this should still poll occasionally - a socket can
  * be down (sleeping host, network change) and the database is the source of truth.
+ *
+ * Returns whether the socket is currently carrying events, so those screens can poll at a
+ * rate that suits: slowly while this is live and the poll is only a backstop, quickly when
+ * it is not and the poll is the delivery path. A deployment with VITE_WS_URL unset never
+ * connects at all (see utils/liveSocket.ts), and there a fixed slow poll is the whole of
+ * the user's experience of chat.
  */
-export function useLiveEvents(onEvent: (event: LiveEvent) => void, enabled = true) {
+export function useLiveEvents(onEvent: (event: LiveEvent) => void, enabled = true): LiveStatus {
   const handler = useRef(onEvent);
   handler.current = onEvent;
+  const [open, setOpen] = useState(false);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) { setOpen(false); return; }
     let socket: WebSocket | null = null;
     let stopped = false;
     let attempt = 0;
@@ -37,11 +59,13 @@ export function useLiveEvents(onEvent: (event: LiveEvent) => void, enabled = tru
       socket.onopen = () => {
         attempt = 0;
         socket?.send(JSON.stringify({ type: 'auth', token }));
+        setOpen(true);
       };
       socket.onmessage = event => {
         try { handler.current(JSON.parse(event.data)); } catch { /* not ours */ }
       };
       socket.onclose = () => {
+        setOpen(false);
         if (stopped) return;
         attempt += 1;
         retry = setTimeout(connect, Math.min(30000, 1000 * 2 ** Math.min(attempt, 5)));
@@ -56,4 +80,8 @@ export function useLiveEvents(onEvent: (event: LiveEvent) => void, enabled = tru
       try { socket?.close(); } catch { /* already closed */ }
     };
   }, [enabled]);
+
+  // No token means connect() never ran, so `open` stays false and callers poll at the
+  // faster rate - which is right: a signed-out screen has no socket either.
+  return { live: open || !enabled };
 }

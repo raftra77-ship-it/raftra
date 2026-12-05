@@ -64,13 +64,9 @@ export const BrandChatModal: React.FC<{
     fetch(base).then(readJson).then(d => { setDetail(d); setError(null); }).catch(e => setError(e.message));
   }, [base]);
 
-  useEffect(() => {
-    load();
-    const t = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 20000);
-    return () => clearInterval(t);
-  }, [load]);
+  useEffect(() => { load(); }, [load]);
 
-  useLiveEvents(event => {
+  const { live } = useLiveEvents(event => {
     if (event.type === 'chat_message' && event.message) {
       const m = event.message as ChatMessageItem;
       const current = detailRef.current;
@@ -83,6 +79,15 @@ export const BrandChatModal: React.FC<{
       if (event.deal.workspace_id === workspaceId && clean(event.deal.influencer_handle) === handle) load();
     }
   });
+
+  // The socket is the delivery path and this poll is the backstop - until the socket is
+  // down, when the poll becomes the only way a message can arrive. Twenty seconds of that
+  // is what "messages take forever" feels like, so it tightens while the socket is away
+  // and relaxes once it is back. Hidden tabs still poll at neither rate.
+  useEffect(() => {
+    const t = setInterval(() => { if (document.visibilityState === 'visible') load(); }, live ? 20000 : 5000);
+    return () => clearInterval(t);
+  }, [load, live]);
 
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -287,17 +292,19 @@ export const BrandInboxButton: React.FC<{
       .catch(() => { /* keep what is on screen */ });
   }, [workspaceId]);
 
-  useEffect(() => {
-    setThreads([]);
-    load();
-    const t = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 30000);
-    return () => clearInterval(t);
-  }, [load]);
+  useEffect(() => { setThreads([]); load(); }, [load]);
 
-  useLiveEvents(event => {
+  const { live } = useLiveEvents(event => {
     if ((event.type === 'chat_message' && event.message?.workspace_id === workspaceId) ||
         (event.type === 'deal_update' && event.deal?.workspace_id === workspaceId)) load();
   }, Boolean(workspaceId));
+
+  // Slower than the open conversation even when the socket is down: this is an unread
+  // count in the corner, not the thread someone is reading.
+  useEffect(() => {
+    const t = setInterval(() => { if (document.visibilityState === 'visible') load(); }, live ? 30000 : 10000);
+    return () => clearInterval(t);
+  }, [load, live]);
 
   const unread = threads.reduce((s, t) => s + t.unread, 0);
 
