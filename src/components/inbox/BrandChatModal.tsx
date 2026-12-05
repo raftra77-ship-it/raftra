@@ -98,11 +98,17 @@ export const BrandChatModal: React.FC<{
       }).then(readJson);
       setInput('');
       setError(null);
-      if (detail?.creator.influencer_id) {
-        setDetail(prev => (prev && !prev.messages.some(x => x.id === m.id) ? { ...prev, messages: [...prev.messages, m] } : prev));
-      } else {
-        load(); // first message created the creator's thread
-      }
+      // Show it at once, then reconcile with the server - both, not one or the other.
+      //
+      // The append alone is conditional: it no-ops when `prev` is null, and it used to be
+      // reached only when detail.creator.influencer_id was already set, with load() as the
+      // other branch. Between those two conditions a send could leave the thread visibly
+      // unchanged until the 20s poll caught up - the message was saved every time, but the
+      // sender saw an empty thread and no error, which reads as a failed send and invites
+      // a second press. load() runs after the POST resolved, so the server has already
+      // committed the message and the refetch cannot miss it.
+      setDetail(prev => (prev && !prev.messages.some(x => x.id === m.id) ? { ...prev, messages: [...prev.messages, m] } : prev));
+      load(); // also picks up the thread the first message to a new creator just created
     } catch (err: any) {
       setError(err.message);
     }

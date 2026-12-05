@@ -131,8 +131,13 @@ export const CreatorInbox: React.FC<{
       }).then(readJson);
       setInput('');
       setError(null);
+      // Same reasoning as the brand side (BrandChatModal.tsx): the optimistic append
+      // no-ops when `prev` is null, and loadThreads() only refreshes the list in the
+      // sidebar, not the open conversation - so the message could be saved and still not
+      // show until the next poll. loadThread() refetches the conversation and calls
+      // loadThreads() itself, so this is the list refresh as well, not an extra one.
       setDetail(prev => (prev && !prev.messages.some(x => x.id === m.id) ? { ...prev, messages: [...prev.messages, m] } : prev));
-      loadThreads();
+      loadThread(selected);
     } catch (err: any) {
       setError(err.message);
     }

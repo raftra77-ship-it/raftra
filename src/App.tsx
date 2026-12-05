@@ -104,7 +104,18 @@ function RequireAuth({ children, role }: { children: React.ReactElement; role?: 
     if (payload && role && payload.role !== role) {
       // Signed in, wrong side of the product — send them to their own dashboard rather
       // than to a login screen they don't need.
-      navigate(payload.role === 'creator' ? '/creator-dashboard' : '/dashboard', { replace: true });
+      //
+      // Only those two roles have a dashboard. Anything else used to land here too,
+      // because the test was `creator ? ... : '/dashboard'` — so an account whose role
+      // was neither (role='admin', say, which scripts/grant_admin.py sets) was redirected
+      // from /dashboard to /dashboard. `ok` stayed false, the fallback rendered, the
+      // effect fired again: the account sat on "Loading..." for ever, on every guarded
+      // route, with nothing on screen to say why. The landing page is somewhere it can
+      // actually render.
+      const home = payload.role === 'creator' ? '/creator-dashboard'
+        : payload.role === 'brand' ? '/dashboard'
+        : '/';
+      navigate(home, { replace: true });
     } else if (!payload) {
       localStorage.removeItem('token'); localStorage.removeItem('raftra_onboarded');   // clears expired/corrupt values
       navigate('/login', { replace: true });
