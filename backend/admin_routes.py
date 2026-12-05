@@ -5,10 +5,11 @@ appended a row to local state - so the page showed an empty user list and a user
 created. Everything here requires role == "admin". Nothing in the app grants that role; it is
 set deliberately with backend/scripts/grant_admin.py by someone with server access.
 """
+import datetime
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func
+from sqlalchemy import distinct, func
 from sqlalchemy.orm import Session
 
 import auth
@@ -72,6 +73,109 @@ def summary(db: Session = Depends(database.get_db),
         # ENABLE_RLS is set. enter_tenant_scope falls back silently by design, so
         # those two can disagree and nothing outside the log would show it.
         "rls_config": database.rls_status(),
+    }
+
+
+# ----------------------------------------------------------------------- activity log
+
+# How many days of history /activity will aggregate in one request. A year of daily
+# buckets is 365 rows; the cap exists so a hand-written ?days=100000 cannot ask Postgres
+# to group the whole table.
+_ACTIVITY_MAX_DAYS = 365
+
+# The events worth charting. login_failed is here deliberately: a spike in it is either
+# someone locked out of their own account or someone trying to get into a stranger's, and
+# both are things an operator should be able to see without opening the database.
+_CHARTED = ("register", "login", "login_failed")
+
+
+@router.get("/activity")
+def activity(days: int = 30, db: Session = Depends(database.get_db),
+             current_user: models.User = Depends(auth.get_current_user)):
+    """Who arrived, who came back, and when - from the auth_events audit log.
+
+    Admin only, through the same require_admin as everything else in this file: the role
+    is read from the database by get_current_user, never from the token's claim, and
+    nothing in the application can set it (register rejects any role but brand/creator,
+    the OAuth role is clamped inside a signed state token, and `admin` is granted only by
+    backend/scripts/grant_admin.py with server access).
+
+    auth_events is the only record of WHEN an account appeared: models.User has no
+    created_at column, so "how many signed up last week" cannot be answered from the user
+    table at all. The log has been written on every register, login, failed login and
+    password reset since it was added, and until now nothing read it back.
+
+    That history does not reach all the way back, which is why users_total and
+    users_with_register_event are both returned rather than just the one that flatters:
+    accounts created before the log existed have no register event, and showing the
+    register count alone would quietly under-report how many people have signed up.
+    """
+    require_admin(current_user)
+    # Clamped, not defaulted: `days or 30` turned ?days=0 into a month, which is a
+    # surprising answer to a nonsense question. The rule is simply [1, 365].
+    days = max(1, min(int(days), _ACTIVITY_MAX_DAYS))
+
+    E = models.AuthEvent
+    today = datetime.date.today()
+    first_day = today - datetime.timedelta(days=days - 1)
+    since = datetime.datetime.combine(first_day, datetime.time.min)
+    day = func.date(E.created_at)
+
+    # One grouped read for the whole window, rather than a query per day or per type.
+    buckets = {}
+    for d, event_type, n in (db.query(day, E.event_type, func.count())
+                               .filter(E.created_at >= since)
+                               .group_by(day, E.event_type).all()):
+        key = d.isoformat() if hasattr(d, "isoformat") else str(d)
+        buckets.setdefault(key, {})[event_type or "unknown"] = n
+
+    # Every day in the window, including the empty ones - a chart with holes in it reads
+    # as missing data rather than as a quiet day.
+    daily = []
+    for i in range(days):
+        d = (first_day + datetime.timedelta(days=i)).isoformat()
+        row = {"date": d}
+        row.update({k: buckets.get(d, {}).get(k, 0) for k in _CHARTED})
+        daily.append(row)
+
+    def totals(start=None):
+        q = db.query(E.event_type, func.count())
+        if start is not None:
+            q = q.filter(E.created_at >= start)
+        return {k or "unknown": n for k, n in q.group_by(E.event_type).all()}
+
+    def signed_in_since(start):
+        return db.query(func.count(distinct(func.lower(E.email)))).filter(
+            E.event_type == "login", E.email.isnot(None), E.created_at >= start).scalar() or 0
+
+    week = datetime.datetime.utcnow() - datetime.timedelta(days=7)
+    month = datetime.datetime.utcnow() - datetime.timedelta(days=30)
+    earliest = db.query(func.min(E.created_at)).scalar()
+
+    recent = (db.query(E).order_by(E.created_at.desc()).limit(50).all())
+
+    return {
+        "days": days,
+        "since": first_day.isoformat(),
+        "history_starts": earliest.date().isoformat() if earliest else None,
+        "daily": daily,
+        "window_totals": totals(since),
+        "all_time_totals": totals(),
+        "returning_users": {"last_7_days": signed_in_since(week),
+                            "last_30_days": signed_in_since(month)},
+        # Both, for the reason in the docstring.
+        "users_total": db.query(func.count(models.User.id)).scalar() or 0,
+        "users_with_register_event": db.query(
+            func.count(distinct(func.lower(E.email)))).filter(
+                E.event_type == "register", E.email.isnot(None)).scalar() or 0,
+        "recent": [{
+            "id": e.id,
+            "email": e.email,
+            "event_type": e.event_type,
+            "detail": e.detail,
+            "ip_address": e.ip_address,
+            "created_at": e.created_at.isoformat() if e.created_at else None,
+        } for e in recent],
     }
 
 

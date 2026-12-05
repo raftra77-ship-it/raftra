@@ -317,8 +317,20 @@ def login(user_in: schemas.UserLogin, request: Request, background_tasks: Backgr
     # RequireAuth then redirected to /dashboard with nothing explaining why the Creator
     # Portal never opened. Say it plainly instead. 403 rather than 401: the credentials were
     # correct, the account is just the other kind.
+    # The tab only distinguishes the two roles a visitor can sign up as, so it can only
+    # speak for an account that holds one of them. An admin - granted by
+    # scripts/grant_admin.py, never by the app - matches neither, and comparing it
+    # against a tab locked those accounts out of the site completely: the Brand tab
+    # answered "This account is registered as a Brand account. Use the Brand tab to sign
+    # in." and the Creator tab said exactly the same, because `other` below falls back to
+    # Brand for anything that is not a creator. So the advice was to use the tab you had
+    # just used, from either tab, with no way through.
+    #
+    # That also made /admin unreachable for the only people allowed to open it: granting
+    # yourself admin was the act that stopped you being able to sign in.
     wanted = (user_in.role or "").strip().lower()
-    if wanted in ("brand", "creator") and user.role != wanted:
+    if wanted in ("brand", "creator") and user.role in ("brand", "creator") \
+            and user.role != wanted:
         _log_auth_event(db, "login_failed", user=user,
                         detail=f"role mismatch: account={user.role}, requested={wanted}",
                         request=request)

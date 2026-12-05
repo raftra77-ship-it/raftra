@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Users2, CreditCard, Cpu, ShieldAlert, RefreshCw, Tag } from 'lucide-react';
+import { Users2, CreditCard, Cpu, ShieldAlert, RefreshCw, Tag, Activity } from 'lucide-react';
 import { SPECIALIST_PACKAGES } from '../data/specialistPackages';
 import '../App.css';
 
@@ -95,6 +95,16 @@ export function AdminDashboard() {
             <h1 style={{ fontSize: '28px', fontFamily: 'var(--font-heading)', marginBottom: '24px' }}>System administration</h1>
             <Summary />
             <div style={{ ...panel, marginTop: '24px' }}>
+              <h2 style={{ fontSize: '18px', margin: '0 0 6px', fontFamily: 'var(--font-heading)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Activity size={18} color="#00C4CC" /> Signups and sign-ins
+              </h2>
+              <p style={{ margin: '0 0 16px', fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+                Read from the authentication audit log, which is the only record of when an
+                account appeared &mdash; the users table has no created date.
+              </p>
+              <ActivityPanel />
+            </div>
+            <div style={{ ...panel, marginTop: '24px' }}>
               <h2 style={{ fontSize: '18px', margin: '0 0 16px', fontFamily: 'var(--font-heading)', color: '#00E676', display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <CreditCard size={18} /> Creator payout desk
               </h2>
@@ -122,6 +132,150 @@ export function AdminDashboard() {
     </div>
   );
 }
+
+/* Signups, sign-ins and failed sign-ins over time.
+
+   Hand-drawn bars rather than recharts, which this project already depends on: main.tsx
+   imports AdminDashboard eagerly, so anything imported here lands in the bundle every
+   visitor downloads - including the signed-out ones who can never open this page. A
+   chart library for one admin sparkline is not worth that on every page load. */
+const ACTIVITY_RANGES = [7, 30, 90] as const;
+
+function ActivityPanel() {
+  const [days, setDays] = useState<number>(30);
+  const [data, setData] = useState<any>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setData(null);
+    setError(null);
+    fetch(`/api/admin/activity?days=${days}`, { headers: authHeaders() })
+      .then(readJson)
+      .then(d => { if (!cancelled) setData(d); })
+      .catch(e => { if (!cancelled) setError(e.message); });
+    return () => { cancelled = true; };
+  }, [days]);
+
+  const ranges = (
+    <div style={{ display: 'flex', gap: '6px' }}>
+      {ACTIVITY_RANGES.map(r => (
+        <button key={r} onClick={() => setDays(r)}
+          style={{ padding: '5px 12px', borderRadius: '100px', cursor: 'pointer',
+                   fontSize: '11.5px', fontWeight: 700,
+                   background: days === r ? 'rgba(0,196,204,0.15)' : 'transparent',
+                   border: `1px solid ${days === r ? '#00C4CC' : 'var(--border)'}`,
+                   color: days === r ? '#00C4CC' : 'var(--text-secondary)' }}>
+          {r}d
+        </button>
+      ))}
+    </div>
+  );
+
+  if (error) {
+    return (
+      <>
+        {ranges}
+        <div style={{ marginTop: '12px', fontSize: '13px', color: '#ff6b7a' }}>{error}</div>
+      </>
+    );
+  }
+  if (!data) {
+    return (
+      <>
+        {ranges}
+        <div style={{ marginTop: '12px', fontSize: '13px', color: 'var(--text-secondary)' }}>
+          Loading activity&hellip;
+        </div>
+      </>
+    );
+  }
+
+  const w = data.window_totals || {};
+  const daily: any[] = Array.isArray(data.daily) ? data.daily : [];
+  // One scale for both series so the two bars in a column are comparable.
+  const peak = Math.max(1, ...daily.map(d => Math.max(d.login || 0, d.register || 0)));
+  // Accounts that predate the audit log have no register event. Saying "14 signups" when
+  // the users table holds 19 would under-report by five and look like a bug in the chart.
+  const unlogged = (data.users_total || 0) - (data.users_with_register_event || 0);
+
+  const tiles = [
+    { label: 'NEW SIGNUPS', value: w.register || 0, sub: `in the last ${data.days} days` },
+    { label: 'SIGN-INS', value: w.login || 0, sub: `${data.returning_users?.last_7_days || 0} people in the last 7 days` },
+    { label: 'RETURNING (30D)', value: data.returning_users?.last_30_days || 0, sub: `of ${data.users_total || 0} accounts` },
+    { label: 'FAILED SIGN-INS', value: w.login_failed || 0, sub: (w.password_reset_requested || 0) + ' password resets asked for' },
+  ];
+
+  return (
+    <>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+        {ranges}
+        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+          log starts {data.history_starts || '—'}
+        </div>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px', margin: '16px 0' }}>
+        {tiles.map(t => (
+          <div key={t.label} style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid var(--border)', borderRadius: '10px', padding: '12px 14px' }}>
+            <div style={{ fontSize: '10.5px', color: 'var(--text-secondary)', fontWeight: 700, letterSpacing: '0.05em' }}>{t.label}</div>
+            <div style={{ fontSize: '24px', fontWeight: 800, margin: '4px 0 2px' }}>{t.value}</div>
+            <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{t.sub}</div>
+          </div>
+        ))}
+      </div>
+
+      <div style={{ display: 'flex', gap: '16px', fontSize: '11.5px', color: 'var(--text-secondary)', marginBottom: '8px' }}>
+        <span><span style={{ display: 'inline-block', width: '9px', height: '9px', borderRadius: '2px', background: '#00E676', marginRight: '6px' }} />signups</span>
+        <span><span style={{ display: 'inline-block', width: '9px', height: '9px', borderRadius: '2px', background: '#5A52FF', marginRight: '6px' }} />sign-ins</span>
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'flex-end', gap: '2px', height: '110px', padding: '0 2px 6px', borderBottom: '1px solid var(--border)', overflowX: 'auto' }}>
+        {daily.map(d => (
+          <div key={d.date} title={`${d.date}  ·  ${d.register} signup(s), ${d.login} sign-in(s), ${d.login_failed} failed`}
+               style={{ flex: '1 1 0', minWidth: '5px', display: 'flex', alignItems: 'flex-end', justifyContent: 'center', gap: '1px', height: '100%' }}>
+            <div style={{ width: '45%', height: `${((d.register || 0) / peak) * 100}%`, background: '#00E676', borderRadius: '2px 2px 0 0', minHeight: d.register ? '2px' : '0' }} />
+            <div style={{ width: '45%', height: `${((d.login || 0) / peak) * 100}%`, background: '#5A52FF', borderRadius: '2px 2px 0 0', minHeight: d.login ? '2px' : '0' }} />
+          </div>
+        ))}
+      </div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10.5px', color: 'var(--text-muted)', marginTop: '6px' }}>
+        <span>{data.since}</span><span>today</span>
+      </div>
+
+      {unlogged > 0 && (
+        <div style={{ marginTop: '14px', fontSize: '11.5px', color: 'var(--text-muted)', lineHeight: 1.6 }}>
+          {data.users_total} accounts exist but only {data.users_with_register_event}{' '}
+          {data.users_with_register_event === 1 ? 'has' : 'have'} a recorded signup &mdash;{' '}
+          {unlogged} {unlogged === 1 ? 'predates' : 'predate'} the audit log, so the signup
+          bars do not reach back to the very beginning.
+        </div>
+      )}
+
+      <details style={{ marginTop: '16px' }}>
+        <summary style={{ cursor: 'pointer', fontSize: '12.5px', color: 'var(--text-secondary)', fontWeight: 700 }}>
+          Latest {(data.recent || []).length} events
+        </summary>
+        <div style={{ maxHeight: '260px', overflowY: 'auto', marginTop: '10px' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+            <tbody>
+              {(data.recent || []).map((e: any) => (
+                <tr key={e.id} style={{ borderTop: '1px solid var(--border)' }}>
+                  <td style={{ padding: '6px 8px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>{when(e.created_at)}</td>
+                  <td style={{ padding: '6px 8px', color: e.event_type === 'login_failed' ? '#ff6b7a' : '#fff', whiteSpace: 'nowrap' }}>{e.event_type}</td>
+                  <td style={{ padding: '6px 8px', color: 'var(--text-secondary)' }}>{e.email || '—'}</td>
+                  <td style={{ padding: '6px 8px', color: 'var(--text-muted)' }}>{e.detail || ''}</td>
+                  <td style={{ padding: '6px 8px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>{e.ip_address || ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </>
+  );
+}
+
 
 function Summary() {
   const [data, setData] = useState<any>(null);
