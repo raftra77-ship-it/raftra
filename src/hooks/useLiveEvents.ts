@@ -1,17 +1,15 @@
 import { useEffect, useRef } from 'react';
 
+import { liveSocketUrl } from '../utils/liveSocket';
+
 export interface LiveEvent {
   type: string;
   [key: string]: any;
 }
 
-// Same address rule as the dashboard's agent feed (BrandDashboard.tsx): Vercel does not proxy
-// WebSocket upgrades, so production needs VITE_WS_URL pointing at the backend host.
-const liveUrl = () =>
-  import.meta.env.VITE_WS_URL ||
-  (import.meta.env.DEV
-    ? 'ws://localhost:8005/ws'
-    : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`);
+// The address rule, and the warning when it is wrong, live in utils/liveSocket.ts - this
+// and BrandDashboard.tsx used to hold separate copies of it.
+const liveUrl = liveSocketUrl;
 
 /**
  * Subscribe to the authenticated /ws socket: chat messages, deal updates and payout updates

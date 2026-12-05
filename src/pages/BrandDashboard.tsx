@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { TabErrorBoundary } from '../components/TabErrorBoundary';
+import { liveSocketUrl } from '../utils/liveSocket';
 import { useNavigate } from 'react-router-dom';
 import { useRazorpay } from 'react-razorpay';
 import type { LogLine } from '../components/TerminalFeed';
@@ -216,15 +217,10 @@ const AGENT_STATUS: Record<string, { label: string; color: string; live: boolean
 
 const agentStatus = (s: string) => AGENT_STATUS[s] || { label: s || 'Unknown', color: 'var(--text-muted)', live: false };
 
-// Live agent feed socket. This cannot ride on the same relative path the REST calls use:
-// Vercel's rewrites do not proxy WebSocket upgrades, so in production it has to address
-// the backend host directly. Set VITE_WS_URL to e.g. wss://your-backend.onrender.com/ws.
-// The same-origin fallback only works if the API is served from the frontend's own domain.
-const WS_URL =
-  import.meta.env.VITE_WS_URL ||
-  (import.meta.env.DEV
-    ? 'ws://localhost:8005/ws'
-    : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`);
+// Live agent feed socket. The address rule is in utils/liveSocket.ts, shared with
+// useLiveEvents.ts, and warns when VITE_WS_URL is missing instead of failing silently.
+// Called at use rather than at module load so the warning lands in the console of the
+// page that actually opens a socket.
 
 export function BrandDashboard() {
   const navigate = useNavigate();
@@ -596,7 +592,7 @@ export function BrandDashboard() {
     let shouldReconnect = true;
 
     const connectWs = () => {
-      const ws = new WebSocket(WS_URL);
+      const ws = new WebSocket(liveSocketUrl());
 
       ws.onopen = () => {
         // Authenticate the socket: the server closes it unless the first frame
