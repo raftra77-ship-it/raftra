@@ -314,6 +314,9 @@ class ExpertInquiry(BaseModel):
     name: str
     email: str
     phone: Optional[str] = ""
+    # The form has always sent userRole ('Brand / Business Owner', 'Creator', ...) and it
+    # was not declared here, so pydantic dropped it and the team never saw who was asking.
+    userRole: Optional[str] = ""
     websiteUrl: Optional[str] = ""
     instaPage: Optional[str] = ""
     campaignGoal: Optional[str] = ""
@@ -322,15 +325,32 @@ class ExpertInquiry(BaseModel):
 
 
 @router.post("/expert-inquiry")
-def expert_inquiry(body: ExpertInquiry, background_tasks: BackgroundTasks):
+def expert_inquiry(body: ExpertInquiry, background_tasks: BackgroundTasks,
+                   db: Session = Depends(database.get_db)):
     """"Request Expert Advice" from the Creator Marketplace. Deliberately unauthenticated: the
-    marketplace page is reachable logged out. Emailed to the team rather than stored."""
+    marketplace page is reachable logged out.
+
+    Stored first, then emailed. It used to be emailed and nothing else, and because delivery
+    failures are swallowed on purpose - the visitor is never shown a mail problem, and is
+    told "our team will be in touch" either way - a rotated app password or an unset SMTP_*
+    lost the enquiry with no trace. The row is the copy that survives that.
+    """
     if not body.name.strip() or "@" not in body.email:
         raise HTTPException(status_code=400, detail="A name and a valid email are required.")
 
+    row = models.ExpertInquiry(
+        name=body.name.strip(), email=body.email.strip(), phone=body.phone or None,
+        user_role=body.userRole or None, website_url=body.websiteUrl or None,
+        insta_page=body.instaPage or None, campaign_goal=body.campaignGoal or None,
+        budget=body.budget or None, notes=body.notes or None, emailed=False, status="new")
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    inquiry_id = row.id
+
     to_addr = os.getenv("SMTP_FROM") or os.getenv("SMTP_USER")
     if not to_addr:
-        print("[expert-inquiry] SMTP not configured; enquiry not delivered:", body.model_dump())
+        print("[expert-inquiry] SMTP not configured; enquiry %s stored but not emailed." % inquiry_id)
         return {"status": "success", "message": "Thanks - our team will be in touch."}
 
     def _send() -> None:
@@ -359,8 +379,18 @@ def expert_inquiry(body: ExpertInquiry, background_tasks: BackgroundTasks):
                 srv.starttls()
                 srv.login(os.getenv("SMTP_USER", ""), os.getenv("SMTP_PASSWORD", ""))
                 srv.send_message(msg)
+            # Recorded so the desk can tell an enquiry that reached an inbox from one that
+            # only exists as a row. Its own session: this runs after the response.
+            _mark = database.SessionLocal()
+            try:
+                _mark.query(models.ExpertInquiry).filter(
+                    models.ExpertInquiry.id == inquiry_id
+                ).update({models.ExpertInquiry.emailed: True}, synchronize_session=False)
+                _mark.commit()
+            finally:
+                _mark.close()
         except Exception as e:  # noqa: BLE001 - the visitor is not shown our mail problems
-            print("[expert-inquiry] delivery failed:", e)
+            print("[expert-inquiry] delivery failed for enquiry %s:" % inquiry_id, e)
 
     background_tasks.add_task(_send)
     return {"status": "success", "message": "Thanks - our team will be in touch within 24 hours."}

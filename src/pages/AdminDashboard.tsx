@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Users2, CreditCard, Cpu, RefreshCw, Tag, Activity } from 'lucide-react';
+import { Users2, CreditCard, Cpu, RefreshCw, Tag, Activity, Mail } from 'lucide-react';
 import { SPECIALIST_PACKAGES } from '../data/specialistPackages';
 import '../App.css';
 
@@ -96,6 +96,17 @@ export function AdminDashboard() {
                 load &mdash; no deploy. Clearing an override puts the built-in figure back.
               </p>
               <SpecialistPrices />
+            </div>
+            <div style={{ ...panel, marginTop: '24px' }}>
+              <h2 style={{ fontSize: '18px', margin: '0 0 6px', fontFamily: 'var(--font-heading)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Mail size={18} color="#FFB300" /> Expert advice enquiries
+              </h2>
+              <p style={{ margin: '0 0 16px', fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+                From the Creator Marketplace form. These are stored as well as emailed, so an
+                enquiry survives a mail failure &mdash; a row marked <b>not emailed</b> is one
+                nobody received, and this is the only record that someone asked.
+              </p>
+              <ExpertInquiries />
             </div>
             <div style={{ ...panel, marginTop: '24px' }}>
               <h2 style={{ fontSize: '18px', margin: '0 0 16px', fontFamily: 'var(--font-heading)', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -402,6 +413,99 @@ function PayoutDesk() {
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+/* Enquiries from the marketplace's "Request Expert Advice" form.
+
+   They used to be emailed and nothing else, and mail failures there are swallowed on
+   purpose - the visitor is told "our team will be in touch" either way - so a lost
+   enquiry was invisible from both ends. The `emailed` column is the point of this table:
+   false means the row is the only copy. */
+function ExpertInquiries() {
+  const [rows, setRows] = useState<any[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<number | null>(null);
+
+  const load = useCallback(() => {
+    fetch('/api/admin/expert-inquiries', { headers: authHeaders() })
+      .then(readJson)
+      .then(d => { setRows(Array.isArray(d) ? d : []); setError(null); })
+      .catch(e => setError(e.message));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const setStatus = async (id: number, status: string) => {
+    setBusy(id);
+    try {
+      const r = await fetch(`/api/admin/expert-inquiries/${id}/status`, {
+        method: 'POST',
+        headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `Failed (${r.status})`);
+      setRows(prev => (prev || []).map(x => (x.id === id ? { ...x, status } : x)));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    setBusy(null);
+  };
+
+  if (error) return <div style={{ color: '#ff6b7a', fontSize: '13px' }}>{error}</div>;
+  if (!rows) return <div style={{ color: 'var(--text-secondary)', fontSize: '13px' }}>Loading enquiries…</div>;
+  if (rows.length === 0) return <div style={{ color: 'var(--text-secondary)', fontSize: '13px' }}>No enquiries yet.</div>;
+
+  return (
+    <div style={{ overflowX: 'auto' }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+        <thead>
+          <tr style={{ color: 'var(--text-secondary)', textAlign: 'left', borderBottom: '1px solid var(--border)' }}>
+            <th style={{ padding: '8px' }}>When</th><th style={{ padding: '8px' }}>Who</th><th style={{ padding: '8px' }}>Contact</th><th style={{ padding: '8px' }}>Goal / budget</th><th style={{ padding: '8px' }}>Email</th><th style={{ padding: '8px' }}>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(r => (
+            <tr key={r.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)', verticalAlign: 'top' }}>
+              <td style={{ padding: '8px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                {r.created_at ? new Date(r.created_at + 'Z').toLocaleString() : '—'}
+              </td>
+              <td style={{ padding: '8px' }}>
+                <div style={{ color: '#fff', fontWeight: 600 }}>{r.name}</div>
+                <div style={{ color: 'var(--text-secondary)', fontSize: '12px' }}>{r.user_role || '—'}</div>
+                {r.notes && <div style={{ color: 'var(--text-secondary)', fontSize: '12px', marginTop: '4px', maxWidth: '320px' }}>{r.notes}</div>}
+              </td>
+              <td style={{ padding: '8px', fontFamily: 'var(--font-mono)', fontSize: '12px' }}>
+                <div>{r.email}</div>
+                {r.phone && <div style={{ color: 'var(--text-secondary)' }}>{r.phone}</div>}
+                {r.website_url && <div style={{ color: 'var(--text-secondary)' }}>{r.website_url}</div>}
+                {r.insta_page && <div style={{ color: 'var(--text-secondary)' }}>{r.insta_page}</div>}
+              </td>
+              <td style={{ padding: '8px', color: 'var(--text-secondary)' }}>
+                <div>{r.campaign_goal || '—'}</div>
+                <div style={{ color: '#00E676' }}>{r.budget || '—'}</div>
+              </td>
+              <td style={{ padding: '8px', whiteSpace: 'nowrap' }}>
+                {r.emailed
+                  ? <span style={{ color: '#00E676' }}>sent</span>
+                  : <span style={{ color: '#FFB300', fontWeight: 700 }}>not emailed</span>}
+              </td>
+              <td style={{ padding: '8px' }}>
+                <select
+                  value={r.status || 'new'}
+                  disabled={busy === r.id}
+                  onChange={e => setStatus(r.id, e.target.value)}
+                  style={{ background: 'rgba(255,255,255,0.04)', color: '#fff', border: '1px solid var(--border)', borderRadius: '8px', padding: '5px 8px', fontSize: '12.5px' }}
+                >
+                  <option value="new">new</option>
+                  <option value="contacted">contacted</option>
+                  <option value="closed">closed</option>
+                </select>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

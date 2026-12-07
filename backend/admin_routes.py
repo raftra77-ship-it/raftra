@@ -241,3 +241,57 @@ def clear_specialist_price(slug: str, db: Session = Depends(database.get_db),
     db.delete(row)
     db.commit()
     return {"success": True, "cleared": slug}
+
+
+_INQUIRY_STATUSES = {"new", "contacted", "closed"}
+
+
+@router.get("/expert-inquiries")
+def list_expert_inquiries(db: Session = Depends(database.get_db),
+                          current_user: models.User = Depends(auth.get_current_user)):
+    """Every "Request Expert Advice" enquiry, newest first.
+
+    `emailed` is the part worth reading: false means the email never went out and this row
+    is the only record that anyone asked. Before these were stored, that case was invisible.
+    """
+    require_admin(current_user)
+    rows = (db.query(models.ExpertInquiry)
+              .order_by(models.ExpertInquiry.created_at.desc(),
+                        models.ExpertInquiry.id.desc()).all())
+    return [{
+        "id": r.id,
+        "name": r.name,
+        "email": r.email,
+        "phone": r.phone,
+        "user_role": r.user_role,
+        "website_url": r.website_url,
+        "insta_page": r.insta_page,
+        "campaign_goal": r.campaign_goal,
+        "budget": r.budget,
+        "notes": r.notes,
+        "emailed": bool(r.emailed),
+        "status": r.status or "new",
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+    } for r in rows]
+
+
+class InquiryStatusBody(BaseModel):
+    status: str
+
+
+@router.post("/expert-inquiries/{inquiry_id}/status")
+def set_expert_inquiry_status(inquiry_id: int, body: InquiryStatusBody,
+                              db: Session = Depends(database.get_db),
+                              current_user: models.User = Depends(auth.get_current_user)):
+    """Mark an enquiry new / contacted / closed, so the desk is not run from memory."""
+    require_admin(current_user)
+    status = (body.status or "").strip().lower()
+    if status not in _INQUIRY_STATUSES:
+        raise HTTPException(status_code=400,
+                            detail="status must be one of: " + ", ".join(sorted(_INQUIRY_STATUSES)))
+    row = db.query(models.ExpertInquiry).filter(models.ExpertInquiry.id == inquiry_id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Enquiry not found.")
+    row.status = status
+    db.commit()
+    return {"success": True, "id": row.id, "status": row.status}
