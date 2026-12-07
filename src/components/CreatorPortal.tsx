@@ -323,9 +323,9 @@ export const CreatorPortal: React.FC<CreatorPortalProps> = ({ onLogout }) => {
      that is now always empty, and invented a "Brand Partner" entry when it was. */
 
   return (
-    <div style={{ minHeight: '100vh', background: 'transparent', color: '#fff', display: 'flex', fontFamily: 'var(--font-sans)' }}>
+    <div className="creator-portal" style={{ minHeight: '100vh', background: 'transparent', color: '#fff', display: 'flex', fontFamily: 'var(--font-sans)' }}>
       {/* Sidebar */}
-      <div style={{ width: '250px', background: 'var(--bg-secondary)', borderRight: '1px solid var(--border)', padding: '24px', display: 'flex', flexDirection: 'column', height: '100vh', position: 'sticky', top: 0, boxSizing: 'border-box' }}>
+      <div className="creator-portal-sidebar" style={{ width: '250px', background: 'var(--bg-secondary)', borderRight: '1px solid var(--border)', padding: '24px', display: 'flex', flexDirection: 'column', height: '100vh', position: 'sticky', top: 0, boxSizing: 'border-box' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '48px' }}>
           <div style={{ width: '32px', height: '32px', borderRadius: '8px', background: 'linear-gradient(135deg, #5A52FF 0%, #B252FF 100%)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 'bold' }}>
             C
@@ -384,7 +384,7 @@ export const CreatorPortal: React.FC<CreatorPortalProps> = ({ onLogout }) => {
       </div>
 
         {/* Main Content */}
-      <div style={{ flex: 1, padding: '28px 36px', overflowY: 'auto', width: '100%', boxSizing: 'border-box' }}>
+      <div className="creator-portal-main" style={{ flex: 1, padding: '28px 36px', overflowY: 'auto', width: '100%', boxSizing: 'border-box' }}>
 
         {/* 🌟 BRAND OPPORTUNITIES TAB */}
         {activeTab === 'brand_opportunities' && (

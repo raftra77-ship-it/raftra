@@ -478,20 +478,6 @@
   backdrop-filter: blur(12px);
 }
 
-@media (max-width: 768px) {
-  .dashboard-header {
-    padding: 16px 20px;
-  }
-  .topbar-search-trigger span {
-    display: none;
-  }
-  .topbar-search-trigger {
-    min-width: auto;
-    padding: 8px;
-    border-radius: 50%;
-  }
-}
-
 /* Top bar layouts */
 .header-actions-group {
   display: flex;
@@ -511,6 +497,37 @@
   align-items: center;
   gap: 8px;
   min-width: 180px;
+}
+
+/* These overrides belong AFTER the two rules above, and used to sit before them. Same
+   specificity, so the desktop values won at every width: the search trigger kept its
+   180px minimum on a 375px screen, which made the header's action group 385px wide
+   inside a 343px row and pushed the notification bell, the credits pill and the avatar
+   off the right edge. The round icon-only search below was written for this and simply
+   never applied. flex-wrap is the backstop for widths too narrow even for that: the
+   actions drop to a second row instead of being clipped. */
+@media (max-width: 768px) {
+  .dashboard-header {
+    padding: 12px 14px;
+    gap: 8px;
+    flex-wrap: wrap;
+    row-gap: 10px;
+  }
+  .header-actions-group {
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;
+    justify-content: flex-end;
+  }
+  .topbar-search-trigger span {
+    display: none;
+  }
+  .topbar-search-trigger {
+    min-width: 0;
+    flex: 0 0 auto;
+    padding: 8px;
+    border-radius: 50%;
+  }
 }
 
 .topbar-icon-button {
@@ -1146,6 +1163,20 @@
   grid-template-columns: 72px 1fr;
 }
 
+/* index.css already collapses this grid to one column at <=1024px, where .sidebar stops
+   being a left rail and becomes a fixed bar along the bottom. Both declarations above are
+   later in the bundle than that media query and carry the same specificity, so they won it
+   at every width: below 1024px the dashboard kept a two-column grid, the fixed sidebar left
+   no grid item in the first column, and the whole page rendered inside a 240px (or 72px)
+   strip with the rest of the screen empty. Re-state the collapse here, after them. The
+   compound .sidebar-collapsed selector is repeated because it outranks the bare class. */
+@media (max-width: 1024px) {
+  .dashboard-container,
+  .dashboard-container.sidebar-collapsed {
+    grid-template-columns: 1fr;
+  }
+}
+
 .sidebar-collapsed .sidebar-logo-text,
 .sidebar-collapsed .sidebar-menu-category,
 .sidebar-collapsed .sidebar-item-left span,
@@ -1596,4 +1627,55 @@ h2[style], h3[style] {
 .toggle-switch input:disabled + .slider {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* CreatorPortal.tsx builds its shell from inline styles - a fixed 250px sidebar next to a
+   flex:1 main column - so it carried no breakpoint at all. On a 375px screen the sidebar
+   still took 250px, the main column was left about 125px, and its own 36px side padding
+   cut that to roughly 53px of usable space: the page heading, the rupee figures and every
+   stat label were clipped mid-word. Inline styles outrank a stylesheet, so these need
+   !important; lifting the whole shell out of the JSX would be a far larger change than
+   this screen warrants. Same 1024px breakpoint the brand dashboard uses. */
+@media (max-width: 1024px) {
+  .creator-portal {
+    flex-direction: column !important;
+  }
+  .creator-portal-sidebar {
+    width: 100% !important;
+    height: auto !important;
+    position: static !important;
+    border-right: none !important;
+    border-bottom: 1px solid var(--border) !important;
+    padding: 12px !important;
+  }
+  /* The brand mark sits above a 48px gap meant for a tall rail. */
+  .creator-portal-sidebar > div:first-child {
+    margin-bottom: 12px !important;
+  }
+  .creator-portal-sidebar nav {
+    flex-direction: row !important;
+    gap: 4px !important;
+    overflow-x: auto;
+  }
+  .creator-portal-sidebar nav button {
+    flex-shrink: 0;
+    white-space: nowrap;
+    padding: 10px 12px !important;
+  }
+  /* Log Out is pinned to the bottom of a tall rail by margin-top:auto. Once the rail is a
+     strip across the top, that turns it into a full-width red bar directly under the nav. */
+  .creator-portal-sidebar > div:last-child {
+    margin-top: 8px !important;
+    padding-top: 8px !important;
+    border-top: none !important;
+    display: flex;
+    justify-content: flex-end;
+  }
+  .creator-portal-sidebar > div:last-child button {
+    width: auto !important;
+    padding: 8px 14px !important;
+  }
+  .creator-portal-main {
+    padding: 20px 16px !important;
+  }
 }
