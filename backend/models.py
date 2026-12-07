@@ -343,6 +343,20 @@ class Influencer(Base):
     workspace_id = Column(Integer, ForeignKey("workspaces.id"), nullable=True)
     workspace = relationship("Workspace", back_populates="influencers")
 
+    @property
+    def on_raftra(self) -> bool:
+        """Whether a real account is behind this listing.
+
+        Most marketplace rows are handles nobody has signed up for. A brand can open a
+        chat and send to one, and the message is stored against the handle - but no inbox
+        exists to receive it until somebody claims it. Exposed so the grid can say which is
+        rather than letting a brand find out only after writing a message.
+
+        A property rather than a column: it is derived from user_id and must never drift
+        from it. Serialised through schemas.InfluencerResponse, which reads attributes.
+        """
+        return self.user_id is not None
+
 class AgentTask(Base):
     __tablename__ = "agent_tasks"
 
@@ -1149,3 +1163,38 @@ class SpecialistPackagePrice(Base):
 
     # Deliberately no RLS: this is global reference data, like `plans`. Every brand sees
     # the same price list, and the marketplace page is reachable logged out.
+
+
+class ExpertInquiry(Base):
+    """A "Request Expert Advice" enquiry from the Creator Marketplace.
+
+    These used to be emailed and nothing else. Delivery failures are swallowed on purpose -
+    the visitor is never shown a mail problem - and the form answers "our team will be in
+    touch within 24 hours" either way. So a rotated app password, a blocked Gmail login, or
+    SMTP_* simply never set on the host loses every enquiry with no trace and no way to find
+    out afterwards: the person believes they made contact and nobody knows a lead existed.
+
+    The row is written before the email is attempted, so a mail failure now costs a
+    notification rather than the lead itself.
+    """
+    __tablename__ = "expert_inquiries"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=False)
+    email = Column(String, nullable=False, index=True)
+    phone = Column(String, nullable=True)
+    user_role = Column(String, nullable=True)      # Brand / Agency / Creator
+    website_url = Column(String, nullable=True)
+    insta_page = Column(String, nullable=True)
+    campaign_goal = Column(String, nullable=True)
+    budget = Column(String, nullable=True)
+    notes = Column(Text, nullable=True)
+    # Whether the email actually went out. False means the row is the only copy.
+    emailed = Column(Boolean, default=False)
+    # new -> contacted -> closed. Free text rather than an enum: the desk is a person.
+    status = Column(String, default="new", index=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+
+    # Deliberately no RLS and no workspace_id: the form is reachable logged out, so an
+    # enquiry belongs to no tenant. Only ADMIN_EMAILS can read these back, enforced in
+    # admin_routes rather than by a policy, for the same reason `plans` has none.

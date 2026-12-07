@@ -187,6 +187,10 @@ class InfluencerResponse(BaseModel):
     id: int
     name: str
     handle: Optional[str] = None
+    # Whether a real person is behind this listing. Most marketplace rows are scraped
+    # handles nobody has signed up for: a brand can message them, but nothing is
+    # delivered until someone claims the handle. The grid needs to say so.
+    on_raftra: bool = False
     # Optional because the COLUMN is nullable (models.Influencer.platform has no
     # nullable=False). Declared as a required str, any row without a platform made
     # FastAPI raise ResponseValidationError and answer 500 - on /influencer/me, which
@@ -207,6 +211,21 @@ class InfluencerResponse(BaseModel):
         from_attributes = True
 
 class InfluencerProfileUpdate(BaseModel):
+    # The Profile Setup screen has always sent name, handle, location, category,
+    # followers and expectedPrice alongside base_rate. Only base_rate was declared here,
+    # and pydantic drops unknown fields silently - so the screen reported "saved", the
+    # server returned 200, and the creator's name and handle were thrown away. That is
+    # how creators end up in the marketplace with a blank handle: unreachable, because
+    # the handle is the address every message, deal and payout is keyed on.
+    #
+    # Only the fields that are real columns on Influencer are accepted. location,
+    # followers and expectedPrice have nowhere to go, so they stay dropped - but
+    # deliberately, not by omission. category is the screen's word for niche.
+    name: Optional[str] = None
+    handle: Optional[str] = None
+    platform: Optional[str] = None
+    niche: Optional[str] = None
+    category: Optional[str] = None
     base_rate: Optional[float] = None
     recent_posts: Optional[Any] = None
     recent_collabs: Optional[Any] = None

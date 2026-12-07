@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Search, MessageCircle, ShieldAlert, BadgeCheck, Video, Image as ImageIcon, Star, ExternalLink, Activity, CheckCircle2, ArrowUpDown } from 'lucide-react';
+import { Search, MessageCircle, ShieldAlert, BadgeCheck, Clock, Video, Image as ImageIcon, Star, ExternalLink, Activity, CheckCircle2, ArrowUpDown } from 'lucide-react';
 import { GlowButton } from '../GlowButton';
 import { BrandChatModal, BrandInboxButton, type ChatCreator } from '../inbox/BrandChatModal';
 
@@ -53,6 +53,11 @@ export const WorkspaceInfluencer: React.FC<{ workspaceId: number | null }> = ({ 
     return () => { cancelled = true; };
   }, [workspaceId]);
   const [creators, setCreators] = useState<InfluencerItemExtended[]>([]);
+  // Which handles have a real Raftra account behind them, kept apart from the creator list
+  // on purpose: that list is replaced wholesale by the Google Sheet sync and by the saved
+  // custom profile, and anything merged into its rows is lost the next time one of those
+  // runs. The badge has to survive them, so it is looked up by handle at render time.
+  const [claimedHandles, setClaimedHandles] = useState<Set<string>>(new Set());
   const [filterNiche, setFilterNiche] = useState('All');
   const [filterFollowers, setFilterFollowers] = useState('All');
   const [sortBy, setSortBy] = useState('featured');
@@ -61,6 +66,13 @@ export const WorkspaceInfluencer: React.FC<{ workspaceId: number | null }> = ({ 
   const [signInPromptCreator, setSignInPromptCreator] = useState<InfluencerItemExtended | null>(null);
 
   const isLoggedIn = Boolean(localStorage.getItem('token'));
+
+  // A creator card is reachable only when somebody has claimed that handle. Anything else
+  // is a listing: a brand can still write to it, but nothing is delivered until a person
+  // signs up and claims it, so the card says so rather than wearing the same green check.
+  const onRaftra = (c: InfluencerItemExtended) =>
+    c.onRaftra === true ||
+    claimedHandles.has(String(c.handle ?? '').replace('@', '').trim().toLowerCase());
 
   // State for Expert Advice Inquiry Form
   const [showExpertForm, setShowExpertForm] = useState<boolean>(false);
@@ -164,16 +176,27 @@ export const WorkspaceInfluencer: React.FC<{ workspaceId: number | null }> = ({ 
       headers: { 'Authorization': `Bearer ${token}` }
     }).then(r => (r.ok ? r.json() : null)).then(data => {
       if (Array.isArray(data) && data.length > 0) {
+        // The roster stores handles with the @ ('@whoistanaaa'); the database stores them
+        // without ('whoistanaaa'), because clean_handle strips it on the way in. A strict
+        // === between the two therefore never matched, so handle matching silently did
+        // nothing and only the id/name fallbacks ever enriched a card - which is also why
+        // no creator could ever be shown as having an account. Compare them normalised.
+        const norm = (h: unknown) => String(h ?? '').replace('@', '').trim().toLowerCase();
+        setClaimedHandles(new Set(data.filter((inf: any) => inf.on_raftra && norm(inf.handle))
+                                      .map((inf: any) => norm(inf.handle))));
         const enriched = INITIAL_CREATORS.map(c => {
-          const matched = data.find((inf: any) => inf.handle === c.handle || inf.id?.toString() === c.id || inf.name?.toLowerCase() === c.name?.toLowerCase());
+          const matched = data.find((inf: any) => (norm(inf.handle) && norm(inf.handle) === norm(c.handle)) || inf.id?.toString() === c.id || inf.name?.toLowerCase() === c.name?.toLowerCase());
           if (matched) {
             return {
               ...c,
               expectedPrice: matched.base_rate ? `₹${matched.base_rate.toLocaleString('en-IN')}` : c.expectedPrice,
-              fakeFollowerScore: matched.success_rate ? Math.max(1, 100 - matched.success_rate) : c.fakeFollowerScore
+              fakeFollowerScore: matched.success_rate ? Math.max(1, 100 - matched.success_rate) : c.fakeFollowerScore,
+              onRaftra: !!matched.on_raftra
             };
           }
-          return c;
+          // Unmatched means no row in the marketplace table at all, so certainly not signed
+          // up: the card says 'not on Raftra yet' rather than claiming anything.
+          return { ...c, onRaftra: false };
         });
         setCreators(mergeCustomProfile(enriched));
       } else {
@@ -946,9 +969,17 @@ export const WorkspaceInfluencer: React.FC<{ workspaceId: number | null }> = ({ 
                     />
                     <div>
                       <h4 style={{ fontSize: '17px', margin: '0 0 4px 0', display: 'flex', alignItems: 'center', gap: '6px', color: '#fff', fontWeight: 700 }}>
-                        {creator.name} <BadgeCheck size={15} color="#00E676" />
+                        {creator.name}
+                        {onRaftra(creator)
+                          ? <BadgeCheck size={15} color="#00E676" />
+                          : <Clock size={14} color="#FFB300" />}
                       </h4>
                       <div style={{ fontSize: '13px', color: '#00E676', fontWeight: 600 }}>{creator.handle}</div>
+                      {!onRaftra(creator) && (
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '5px', fontSize: '10.5px', fontWeight: 700, color: '#FFB300', background: 'rgba(255,179,0,0.12)', border: '1px solid rgba(255,179,0,0.3)', borderRadius: '20px', padding: '2px 8px' }}>
+                          NOT ON RAFTRA YET
+                        </div>
+                      )}
                       {creator.location && (
                         <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '3px' }}>📍 {creator.location}</div>
                       )}

@@ -22,6 +22,65 @@ def clean_handle(value) -> str:
     return (value or "").replace("@", "").strip().lower()
 
 
+def adopt_unclaimed_history(influencer_id: int, handle: str) -> int:
+    """Move what brands already sent to a handle onto the row that has just claimed it.
+
+    The chat tells a brand that messages to a creator who has not signed up yet "are saved
+    and appear in their inbox as soon as they sign up and claim this handle". That was not
+    happening. The transfer ran on the claiming creator's own session, and under RLS that
+    session cannot see those rows: the messages hang off an unclaimed marketplace listing,
+    which is neither one of the creator's influencer ids nor inside any workspace of theirs,
+    so chat_messages' tenant_isolation policy filters them out. The UPDATE matched nothing,
+    committed happily, and the creator opened an empty inbox.
+
+    So it runs on its own session, which never enters tenant scope and is therefore the
+    session user with RLS off - the same contained bypass core/tenancy.py uses to bootstrap
+    a tenant, and for the same reason: the statement the caller needs is one their own scope
+    can never be allowed to express. It is narrow by construction. The only caller-supplied
+    value is the handle, callers reject a handle already linked to another account before
+    getting here, and nothing is read back into the request.
+
+    Returns the number of messages moved.
+    """
+    import database
+
+    h = clean_handle(handle)
+    if not h or not influencer_id:
+        return 0
+
+    boot = database.SessionLocal()
+    try:
+        rows = (boot.query(models.Influencer.id, models.Influencer.workspace_id)
+                    .filter(models.Influencer.user_id.is_(None),
+                            models.Influencer.id != influencer_id,
+                            func.lower(func.replace(models.Influencer.handle, "@", "")) == h)
+                    .all())
+        if not rows:
+            return 0
+        ids = [r[0] for r in rows]
+        moved = (boot.query(models.ChatMessage)
+                     .filter(models.ChatMessage.influencer_id.in_(ids))
+                     .update({models.ChatMessage.influencer_id: influencer_id},
+                             synchronize_session=False))
+        # Only pure marketplace listings are removed, and only once their history has moved:
+        # leaving one behind means Discover shows two cards for the same handle, the claimed
+        # one and a ghost nobody can reach. A row with a workspace_id is a brand's own
+        # shortlist entry, so it is left alone - its messages have followed the creator, but
+        # the row belongs to that brand's screen, not to this creator.
+        orphans = [r[0] for r in rows if r[1] is None]
+        if orphans:
+            (boot.query(models.Influencer)
+                 .filter(models.Influencer.id.in_(orphans))
+                 .delete(synchronize_session=False))
+        boot.commit()
+        return moved
+    except Exception:
+        boot.rollback()
+        raise
+    finally:
+        boot.close()
+
+
 def iso(dt) -> Optional[str]:
     return dt.isoformat() if dt else None
 

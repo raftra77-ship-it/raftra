@@ -2816,8 +2816,24 @@ def get_influencers(workspace_id: int, db: Session = Depends(database.get_db), c
     ws = db.query(models.Workspace).filter(models.Workspace.id == workspace_id, tenancy.visible_workspace(current_user)).first()
     if not ws:
         raise HTTPException(status_code=403, detail="Workspace access denied")
-    # For marketplace, return all influencers globally so brands can discover them
-    influencers = db.query(models.Influencer).all()
+    # For marketplace, return all influencers globally so brands can discover them -
+    # except the ones a brand could not actually transact with.
+    #
+    # The handle is the address for everything downstream: inbox_routes keys messaging on
+    # /creator/{handle}, InfluencerDeal stores influencer_handle, DealApplication stores
+    # creator_handle. A row with a blank handle therefore renders in Discover Creators like
+    # any other card, and then every action on it fails - influencer_for_handle() returns
+    # None and the send is rejected with "A creator handle is required."
+    #
+    # Production had three such rows (two half-finished test signups and one real one), so
+    # this is not hypothetical. Filtering here rather than deleting rows keeps the profile
+    # intact for its owner, who still sees it and can finish it; it is only hidden from the
+    # marketplace until it is usable.
+    from sqlalchemy import func as _func
+    influencers = (db.query(models.Influencer)
+                     .filter(models.Influencer.handle.isnot(None),
+                             _func.trim(models.Influencer.handle) != "")
+                     .all())
     return influencers
 
 # Creators reach the marketplace UI from three places: this table, a bundled JSON file, and a
@@ -2972,15 +2988,11 @@ async def verify_creator_profile(req: VerifyCreatorRequest, db: Session = Depend
     # Claiming a handle brings its history along. Brands can message and propose to a handle
     # before the creator has an account; those threads sit on an unclaimed marketplace row for
     # the handle and move to this creator's own row here, so nothing sent earlier is lost.
-    unclaimed_ids = [r[0] for r in db.query(models.Influencer.id).filter(
-        models.Influencer.user_id.is_(None),
-        models.Influencer.id != inf.id,
-        _func.lower(_func.replace(models.Influencer.handle, "@", "")) == handle).all()]
-    if unclaimed_ids:
-        db.query(models.ChatMessage).filter(
-            models.ChatMessage.influencer_id.in_(unclaimed_ids)
-        ).update({models.ChatMessage.influencer_id: inf.id}, synchronize_session=False)
-        db.commit()
+    # This used to run on `db`, which carries the creator's RLS scope - and that scope cannot
+    # see chat_messages hanging off an unclaimed listing, so the UPDATE matched nothing and
+    # the creator opened an empty inbox. The helper does it on a contained session.
+    from core import marketplace as _mkt_adopt
+    _mkt_adopt.adopt_unclaimed_history(inf.id, handle)
 
     # The Instagram read uses blocking SDK calls and can take minutes when Instagram stalls,
     # which held the request open with the creator's handle still unsaved. It runs on a worker
@@ -3091,7 +3103,42 @@ def update_my_influencer_profile(data: schemas.InfluencerProfileUpdate, db: Sess
     inf = db.query(models.Influencer).filter(models.Influencer.user_id == current_user.id).first()
     if not inf:
         raise HTTPException(status_code=404, detail="Influencer profile not found")
-    
+
+    if data.name is not None and data.name.strip():
+        inf.name = data.name.strip()
+    if data.platform is not None and data.platform.strip():
+        inf.platform = data.platform.strip()
+    # The screen calls it category; the column is niche.
+    niche = data.niche if data.niche is not None else data.category
+    if niche is not None:
+        inf.niche = niche.strip()
+
+    if data.handle is not None:
+        from core import marketplace as _mkt
+        from sqlalchemy import func as _func
+        handle = _mkt.clean_handle(data.handle)
+        if handle and handle != _mkt.clean_handle(inf.handle):
+            # Two rows can carry the same handle: the one a brand messaged before anyone
+            # signed up (user_id NULL, holding the waiting messages) and the empty one
+            # /influencer/me created at signup. Claiming has to join them, or the chat
+            # banner's promise - "your messages appear in their inbox as soon as they sign
+            # up and claim this handle" - is simply untrue: the history stays on the row
+            # the creator does not own, and they see an empty inbox.
+            others = (db.query(models.Influencer)
+                        .filter(_func.lower(_func.replace(models.Influencer.handle, "@", "")) == handle,
+                                models.Influencer.id != inf.id)
+                        .all())
+            taken = [o for o in others if o.user_id and o.user_id != current_user.id]
+            if taken:
+                raise HTTPException(status_code=409,
+                                    detail=f"@{handle} is already claimed by another account.")
+            inf.handle = handle
+            db.flush()
+            # Same adoption the verify route performs, through one implementation rather
+            # than two: chat_messages is the only table keyed on influencer_id, so deals,
+            # applications and payouts follow the handle on their own.
+            _mkt.adopt_unclaimed_history(inf.id, handle)
+
     if data.recent_posts is not None:
         inf.recent_posts = data.recent_posts
     if data.recent_collabs is not None:

@@ -3,6 +3,12 @@ export interface InfluencerItemExtended {
   name: string;
   handle: string;
   avatar?: string;
+  /* Whether a real Raftra account sits behind this handle. Most of the roster is scraped
+     listings nobody has signed up for: a brand can open a chat and send to one, but there
+     is no inbox on the other side until somebody claims the handle. The card has to say
+     so - until now every creator carried the same green check, which read as "verified,
+     reachable" for people who are neither. */
+  onRaftra?: boolean;
   platform: 'Facebook' | 'Instagram' | 'YouTube';
   niche: string;
   allNiches?: string[];
