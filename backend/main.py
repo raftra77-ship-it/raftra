@@ -236,8 +236,19 @@ async def websocket_endpoint(websocket: WebSocket):
     manager.register(websocket, user_id, workspace_ids)
     try:
         while True:
-            # Wait/listen for client messages (heartbeats, etc.)
-            await websocket.receive_text()
+            # The only frames a client sends after auth are heartbeats, and answering them
+            # is what makes sending them worth anything: a browser cannot tell a live socket
+            # from one that died half-open until something comes back. After the auth frame
+            # this connection used to be silent in both directions for its whole life, which
+            # is also exactly the kind of connection a proxy or CDN closes on an idle timer.
+            raw_frame = await websocket.receive_text()
+            try:
+                if _json.loads(raw_frame).get("type") == "ping":
+                    await websocket.send_text(_json.dumps({"type": "pong"}))
+            except Exception:
+                # Anything unparseable or unrecognised is ignored, exactly as before: a bad
+                # frame from one client must never be the reason that client loses its socket.
+                pass
     except WebSocketDisconnect:
         manager.disconnect(websocket)
 

@@ -26,6 +26,11 @@ export interface LiveStatus {
 // and BrandDashboard.tsx used to hold separate copies of it.
 const liveUrl = liveSocketUrl;
 
+// How often the client pings. Short enough to stay under the idle timeouts proxies and
+// CDNs apply to a silent connection, long enough that it costs nothing: two tiny frames
+// a minute per open screen.
+const PING_MS = 25000;
+
 /**
  * Subscribe to the authenticated /ws socket: chat messages, deal updates and payout updates
  * addressed to the signed-in user. The server closes the socket unless the first frame carries
@@ -51,31 +56,74 @@ export function useLiveEvents(onEvent: (event: LiveEvent) => void, enabled = tru
     let stopped = false;
     let attempt = 0;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let beat: ReturnType<typeof setInterval> | undefined;
+    // Every connection gets a number, and a callback that is not the current number does
+    // nothing. Without it a socket still closing while its replacement opens would call
+    // setOpen(false) over the live one and schedule a second, competing reconnect.
+    let generation = 0;
+
+    const stopBeat = () => { if (beat) { clearInterval(beat); beat = undefined; } };
 
     const connect = () => {
       const token = localStorage.getItem('token');
       if (!token || stopped) return;
-      socket = new WebSocket(liveUrl());
-      socket.onopen = () => {
+      const mine = ++generation;
+      const ws = new WebSocket(liveUrl());
+      socket = ws;
+      ws.onopen = () => {
+        if (mine !== generation) { try { ws.close(); } catch { /* already closed */ } return; }
         attempt = 0;
-        socket?.send(JSON.stringify({ type: 'auth', token }));
+        ws.send(JSON.stringify({ type: 'auth', token }));
         setOpen(true);
+        // Keep the connection warm. After this auth frame the socket would otherwise say
+        // nothing for its whole life, and a silent connection is the one that gets closed.
+        stopBeat();
+        beat = setInterval(() => {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          try { ws.send(JSON.stringify({ type: 'ping' })); } catch { /* closing */ }
+        }, PING_MS);
       };
-      socket.onmessage = event => {
-        try { handler.current(JSON.parse(event.data)); } catch { /* not ours */ }
+      ws.onmessage = event => {
+        if (mine !== generation) return;
+        let data: LiveEvent;
+        try { data = JSON.parse(event.data); } catch { return; /* not ours */ }
+        // The heartbeat's reply is plumbing, not something a screen should see.
+        if (data && data.type === 'pong') return;
+        try { handler.current(data); } catch { /* a screen's handler threw; keep the socket */ }
       };
-      socket.onclose = () => {
+      ws.onclose = () => {
+        if (mine !== generation) return;
+        stopBeat();
         setOpen(false);
         if (stopped) return;
         attempt += 1;
         retry = setTimeout(connect, Math.min(30000, 1000 * 2 ** Math.min(attempt, 5)));
       };
-      socket.onerror = () => { try { socket?.close(); } catch { /* already closed */ } };
+      ws.onerror = () => { try { ws.close(); } catch { /* already closed */ } };
     };
 
+    // Backing off is right while a server is down, and wrong once the cause has plainly
+    // gone away. A closed laptop or a changed network leaves the socket dead with the next
+    // attempt up to 30s out, and the user spends that time on the fallback poll. Coming
+    // back online, or back to the tab, is evidence worth acting on immediately.
+    const reconnectNow = () => {
+      if (stopped) return;
+      if (socket && (socket.readyState === WebSocket.OPEN
+                     || socket.readyState === WebSocket.CONNECTING)) return;
+      if (retry) { clearTimeout(retry); retry = undefined; }
+      attempt = 0;
+      connect();
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') reconnectNow(); };
+
     connect();
+    window.addEventListener('online', reconnectNow);
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       stopped = true;
+      window.removeEventListener('online', reconnectNow);
+      document.removeEventListener('visibilitychange', onVisible);
+      stopBeat();
       if (retry) clearTimeout(retry);
       try { socket?.close(); } catch { /* already closed */ }
     };
