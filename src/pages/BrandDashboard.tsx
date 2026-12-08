@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { TabErrorBoundary } from '../components/TabErrorBoundary';
 import { liveSocketUrl } from '../utils/liveSocket';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { useRazorpay } from 'react-razorpay';
 import type { LogLine } from '../components/TerminalFeed';
 import { ReviewDrawer } from '../components/ReviewDrawer';
@@ -222,8 +222,29 @@ const agentStatus = (s: string) => AGENT_STATUS[s] || { label: s || 'Unknown', c
 // Called at use rather than at module load so the warning lands in the console of the
 // page that actually opens a socket.
 
+/** Which tab a URL asks for.
+ *
+ *  Shared by the initial state and the back/forward handler so the two can never
+ *  disagree - and so going Back to an entry carrying no ?tab= returns to the default
+ *  tab, rather than leaving the last tab on screen under a URL that no longer names
+ *  it. */
+function tabFromSearch(search: string): NavigationTab {
+  try {
+    const params = new URLSearchParams(search);
+    const t = params.get('tab');
+    if (t && (VALID_TABS as readonly string[]).includes(t)) return t as NavigationTab;
+    // Returning from a connector sign-in (?meta=connected, ?github=error, ...): open the
+    // Integrations hub, which reports the outcome, instead of Home, which said nothing.
+    if (['meta', 'gads', 'github', 'shopify', 'wordpress'].some(k => params.has(k))) return 'integrations';
+    return 'control';
+  } catch {
+    return 'control';
+  }
+}
+
 export function BrandDashboard() {
   const navigate = useNavigate();
+  const routerLocation = useLocation();
   const { Razorpay } = useRazorpay();
   /* Which tab you are on lives in the URL.
      ------------------------------------------------------------------
@@ -232,43 +253,45 @@ export function BrandDashboard() {
      again. With it in the query string, a reload restores the tab, the browser's back
      button walks the tabs, and a link to a tab can be shared.
 
-     `replace` rather than push on change, so switching tabs does not stack up history
-     entries that Back has to chew through one at a time. */
-  const [activeTab, setActiveTabState] = useState<NavigationTab>(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const t = params.get('tab');
-      if (t && (VALID_TABS as readonly string[]).includes(t)) return t as NavigationTab;
-      // Returning from a connector sign-in (?meta=connected, ?github=error, ...): open the
-      // Integrations hub, which reports the outcome, instead of Home, which said nothing.
-      if (['meta', 'gads', 'github', 'shopify', 'wordpress'].some(k => params.has(k))) return 'integrations';
-      return 'control';
-    } catch {
-      return 'control';
-    }
-  });
+     Changing tab PUSHES that URL. It used to replace it, which left a whole visit to the
+     dashboard as a single history entry: Back did not return to the tab you came from, it
+     threw you out of the dashboard altogether, skipping every tab you had opened — and the
+     handler below could never fire, because no tab change was ever in the history to go
+     back to. Re-selecting the tab already on screen still replaces, so a stray second
+     click on it does not cost a Back press.
+
+     Through react-router's navigate rather than window.history, because the router keeps
+     its own index in history.state to tell a Back from a Forward, and pushing behind its
+     back wipes that index. */
+  const [activeTab, setActiveTabState] = useState<NavigationTab>(() => tabFromSearch(window.location.search));
+
+  /* The tab on screen, readable from a callback built once.
+     A ref rather than the state value so setActiveTab keeps a stable identity (it is
+     handed to every workspace below), and so the comparison does not sit inside a state
+     updater, which React deliberately invokes twice in development. */
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
 
   const setActiveTab = useCallback((tab: NavigationTab) => {
+    const sameTab = activeTabRef.current === tab;
     setActiveTabState(tab);
     try {
-      const url = new URL(window.location.href);
-      url.searchParams.set('tab', tab);
-      window.history.replaceState({}, '', url);
+      // Read from window.location, not the router's copy: panels returning from a
+      // connector sign-in strip their own ?meta=/?github= straight off the address bar,
+      // so the router's copy can be a step behind.
+      const params = new URLSearchParams(window.location.search);
+      params.set('tab', tab);
+      navigate({ search: `?${params.toString()}` }, { replace: sameTab });
     } catch { /* history unavailable — the tab still switches */ }
-  }, []);
+  }, [navigate]);
 
-  // Back/forward should move between tabs, not silently leave the URL disagreeing with
-  // what is on screen.
+  // Back and forward move between tabs. The router re-renders with the restored location,
+  // so mirror it onto the tab state; that replaces the popstate listener this used to
+  // install, which missed a Back the router handled itself.
   useEffect(() => {
-    const onPop = () => {
-      try {
-        const t = new URLSearchParams(window.location.search).get('tab');
-        if (t && (VALID_TABS as readonly string[]).includes(t)) setActiveTabState(t as NavigationTab);
-      } catch { /* ignore */ }
-    };
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, []);
+    const t = tabFromSearch(routerLocation.search);
+    if (t !== activeTabRef.current) setActiveTabState(t);
+  }, [routerLocation.search]);
 
   /* Warm the tab chunks once the page is idle.
      ------------------------------------------------------------------

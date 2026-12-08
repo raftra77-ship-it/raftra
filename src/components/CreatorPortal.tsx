@@ -1,15 +1,77 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { LayoutDashboard, MessageCircle, Send, ShieldAlert, Sparkles, User, CreditCard, BadgeCheck, Activity, LogOut, FileText } from 'lucide-react';
 import { GlowButton } from './GlowButton';
 import { CreatorInbox } from './inbox/CreatorInbox';
 import { CreatorBrandOpportunitiesView, CreatorApplicationsView } from './workspaces/PostedDealsWorkflow';
+
+/** The same names as CreatorTab, but readable at runtime so a `?tab=` value coming in
+ *  from the URL can be validated instead of trusted. */
+const CREATOR_TABS = [
+  'dashboard', 'inbox', 'brand_opportunities', 'my_applications', 'profile_setup', 'payment_setup',
+] as const;
+
+type CreatorTab = typeof CREATOR_TABS[number];
+
+/** Which tab a URL asks for. Shared by the initial state and the back/forward handler
+ *  so the two can never disagree, and so an entry carrying no ?tab= returns to the
+ *  Dashboard rather than leaving the last tab on screen under a URL that no longer
+ *  names it. */
+function creatorTabFromSearch(search: string): CreatorTab {
+  try {
+    const t = new URLSearchParams(search).get('tab');
+    if (t && (CREATOR_TABS as readonly string[]).includes(t)) return t as CreatorTab;
+    return 'dashboard';
+  } catch {
+    return 'dashboard';
+  }
+}
 
 interface CreatorPortalProps {
   onLogout: () => void;
 }
 
 export const CreatorPortal: React.FC<CreatorPortalProps> = ({ onLogout }) => {
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'inbox' | 'brand_opportunities' | 'my_applications' | 'profile_setup' | 'payment_setup'>('dashboard');
+  const navigate = useNavigate();
+  const routerLocation = useLocation();
+
+  /* Which tab you are on lives in the URL, as it does on the brand dashboard.
+     ------------------------------------------------------------------
+     This was plain component state that never touched the URL at all, so Back left the
+     creator dashboard outright instead of returning to the tab you came from, and a
+     refresh always dropped you on Dashboard however deep you had gone. A tab change now
+     pushes `?tab=`: Back walks the tabs, a reload restores one, and a tab can be linked
+     to - which matters most for Inbox, where a brand's reply is waiting.
+
+     Re-selecting the tab already on screen replaces rather than pushes, so a stray
+     second click on it does not cost a Back press. Through react-router's navigate and
+     not window.history, because the router keeps its own index in history.state to tell
+     a Back from a Forward, and pushing behind its back wipes that index. */
+  const [activeTab, setActiveTabState] = useState<CreatorTab>(() => creatorTabFromSearch(window.location.search));
+
+  /* The tab on screen, readable from a callback built once: a ref rather than the state
+     value so setActiveTab keeps a stable identity (it is handed to the panels below),
+     and so the comparison does not sit inside a state updater, which React deliberately
+     invokes twice in development. */
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+
+  const setActiveTab = useCallback((tab: CreatorTab) => {
+    const sameTab = activeTabRef.current === tab;
+    setActiveTabState(tab);
+    try {
+      const params = new URLSearchParams(window.location.search);
+      params.set('tab', tab);
+      navigate({ search: `?${params.toString()}` }, { replace: sameTab });
+    } catch { /* history unavailable — the tab still switches */ }
+  }, [navigate]);
+
+  // Back and forward move between tabs: the router re-renders with the restored
+  // location, so mirror it onto the tab state.
+  useEffect(() => {
+    const t = creatorTabFromSearch(routerLocation.search);
+    if (t !== activeTabRef.current) setActiveTabState(t);
+  }, [routerLocation.search]);
   const [me, setMe] = useState<any>(null);
   const [profileForm, setProfileForm] = useState({ 
     avatar: '',
