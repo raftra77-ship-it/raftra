@@ -105,7 +105,12 @@ def send_creator_release_email(creator_email: str, creator_name: str, brand_name
     smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com")
     smtp_port = int(os.getenv("SMTP_PORT", "587"))
     smtp_user = os.getenv("SMTP_USER", "")
-    smtp_pass = os.getenv("SMTP_PASS", "")
+    # SMTP_PASSWORD is the name every other sender uses (auth.py, the expert-advice form)
+    # and the only one the deployment defines. This read SMTP_PASS, which is set nowhere, so
+    # the guard below always took the "not configured" branch: the creator was never told
+    # their work had been approved, or that they could request payment. SMTP_PASS is kept as
+    # a fallback in case a host was configured to match the old name.
+    smtp_pass = os.getenv("SMTP_PASSWORD", "") or os.getenv("SMTP_PASS", "")
     sender_email = os.getenv("SMTP_FROM", smtp_user or "notifications@raftra.ai")
 
     subject = f"{brand_name} approved your deliverables - request your payment on Raftra"
