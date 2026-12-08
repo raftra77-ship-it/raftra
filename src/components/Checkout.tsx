@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CreditCard, Zap, CheckCircle2 } from 'lucide-react';
 import { useRazorpay } from 'react-razorpay';
 import '../App.css';
@@ -11,6 +11,21 @@ export function Checkout({ onComplete }: CheckoutProps) {
   const [isLoading, setIsLoading] = useState(false);
   const [email, setEmail] = useState('');
   const { Razorpay } = useRazorpay();
+
+  // What a subscription actually costs, from the server. SUBSCRIPTION_PRICE_INR is an
+  // environment variable so the figure can change without a deploy; this button had it
+  // written in as a string, so lowering the variable to 1 for a test payment left the page
+  // saying 'Subscribe - Rs 2000/mo' while Razorpay charged Rs 1. Null until the fetch
+  // answers, and the button shows no figure rather than a stale one.
+  const [priceInr, setPriceInr] = useState<number | null>(null);
+  useEffect(() => {
+    let live = true;
+    fetch('/api/payments/config')
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => { if (live && d && typeof d.subscription_price_inr === 'number') setPriceInr(d.subscription_price_inr); })
+      .catch(() => { /* the button simply reads 'Subscribe' until this succeeds */ });
+    return () => { live = false; };
+  }, []);
 
   const handleSubscribe = async () => {
     setIsLoading(true);
@@ -119,8 +134,25 @@ export function Checkout({ onComplete }: CheckoutProps) {
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           placeholder="Billing Email" 
-          style={{ width: '100%', padding: '10px', borderRadius: '6px', border: '1px solid var(--border)', background: 'transparent', color: 'white', marginBottom: '12px', outline: 'none' }}
+          aria-describedby="billing-email-hint"
+          style={{ width: '100%', padding: '10px', borderRadius: '6px', border: '1px solid var(--border)', background: 'transparent', color: 'white', marginBottom: '0', outline: 'none' }}
         />
+
+        {/* Why Subscribe does nothing until this is filled.
+            The button is disabled on an empty email, and the only sign of it was
+            opacity 0.7 - which reads as an ordinary button that ignores your click.
+            Rendered in both states, not only the empty one, so typing the first
+            character does not shift the rest of the card up a line.
+
+            It names the Raftra account rather than just saying "billing email",
+            because the next thing that goes wrong is an address with no account
+            behind it: the server answers 404 and checkout cannot start. */}
+        <p id="billing-email-hint" aria-live="polite"
+           style={{ margin: '6px 2px 12px', fontSize: '12px', lineHeight: 1.4, color: 'var(--text-secondary)' }}>
+          {email
+            ? 'We will find your account from this address and send the receipt here.'
+            : 'Enter the email on your Raftra account to enable Subscribe.'}
+        </p>
         
         <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '13px', color: 'var(--text-secondary)' }}>
           <li style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><CheckCircle2 size={14} style={{ color: 'var(--success)' }}/> Unlimited AI Agents</li>
@@ -135,7 +167,7 @@ export function Checkout({ onComplete }: CheckoutProps) {
         className="glow-button" 
         style={{ width: '100%', padding: '12px', opacity: (isLoading || !email) ? 0.7 : 1 }}
       >
-        {isLoading ? 'Processing...' : 'Subscribe - ₹2000/mo'}
+        {isLoading ? 'Processing...' : priceInr === null ? 'Subscribe' : `Subscribe - ₹${priceInr.toLocaleString('en-IN')}`}
       </button>
     </div>
   );

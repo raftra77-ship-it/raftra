@@ -138,10 +138,19 @@ def _apply_paid(db: Session, order_id: str, payment_id: Optional[str], source: s
 
 @router.get("/config")
 def payments_config():
-    """Whether checkout can run, and the public key id to open it with."""
+    """Whether checkout can run, the public key id to open it with, and what a
+    subscription costs.
+
+    The price is served because SUBSCRIPTION_PRICE_INR is an environment variable, set so
+    a quote can change without a deploy - and the checkout button had the figure written
+    into it as a string. Lower the variable to 1 for a test payment and the page still
+    read "Subscribe - Rs 2000/mo" while Razorpay charged Rs 1: the two could disagree and
+    only the second one was true.
+    """
     key_id, _ = _keys()
     return {"enabled": bool(key_id), "key_id": key_id or None,
-            "mode": ("live" if key_id.startswith("rzp_live_") else "test") if key_id else None}
+            "mode": ("live" if key_id.startswith("rzp_live_") else "test") if key_id else None,
+            "subscription_price_inr": SUBSCRIPTION_PRICE_INR}
 
 
 @router.post("/create-order")
