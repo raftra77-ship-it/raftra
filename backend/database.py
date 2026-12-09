@@ -144,6 +144,10 @@ def rls_enabled() -> bool:
 _RLS_SCOPED_OK = 0
 _RLS_FELL_BACK = 0
 _RLS_LAST_ERROR = None
+# Operator (ADMIN_EMAILS) requests that stepped back out of the tenant role, and
+# those that tried and could not - see leave_tenant_scope.
+_RLS_OPERATOR_UNSCOPED = 0
+_RLS_OPERATOR_FAILED = 0
 
 
 def rls_status() -> dict:
@@ -159,6 +163,11 @@ def rls_status() -> dict:
         "role": RLS_ROLE,
         "requests_scoped": _RLS_SCOPED_OK,
         "requests_fell_back": _RLS_FELL_BACK,
+        # Operator requests that stepped back out of the tenant role so the console could
+        # read the whole platform, and any that could not - a non-zero failure count means
+        # the admin panels below are showing one tenant's slice. See leave_tenant_scope.
+        "operator_unscoped": _RLS_OPERATOR_UNSCOPED,
+        "operator_unscope_failed": _RLS_OPERATOR_FAILED,
         "last_error": _RLS_LAST_ERROR,
         # The state worth alarming on: switched on, has been exercised, and is failing
         # every time - which looks identical to working from outside.
@@ -217,3 +226,54 @@ def enter_tenant_scope(db, user_id: int) -> None:
         _RLS_LAST_ERROR = str(e)[:300]
         print(f"[rls] could not enter tenant scope for user {user_id}: {e} "
               f"- falling back to application-level checks for this request.")
+
+
+def leave_tenant_scope(db) -> None:
+    """Step back out of the tenant role for a request that is operating the platform.
+
+    The admin console and the payout desk are gated on ADMIN_EMAILS
+    (auth.is_platform_admin), which is deliberately NOT users.role - see
+    scripts/grant_admin.py, which says so in its own docstring and adds that in the
+    normal case no account should hold that column at all. The RLS policies, however,
+    exempt only app_is_admin(), and that function reads exactly users.role = 'admin'.
+
+    So the operator surface runs every one of its queries inside the operator's own
+    tenant scope. Nothing raises: the payout desk answers "Nothing here." however many
+    requests are pending, the user list shows the operator's own row, the activity panel
+    counts only the operator's own sign-ins, and each panel presents that filtered view
+    as the whole truth. A console that under-reports silently is worse than one that
+    fails, because the number it prints is believed.
+
+    auth_events is not fixable by holding the column either: its policy (d47b2e8135ac)
+    is user_id = app.user_id with no app_is_admin() arm at all, so the activity panel is
+    wrong even for an account that does hold users.role = 'admin'.
+
+    SET LOCAL ROLE NONE returns the transaction to the session user - the role the
+    connection already uses on every unauthenticated route - and, being LOCAL, reverts on
+    commit or rollback exactly like the SET LOCAL ROLE that put us in the tenant role, so
+    a pooled connection cannot carry it into the next request. app.user_id is left set;
+    nothing consults it once the role is no longer %s.
+
+    Widens nothing: it grants the console's queries what the console's HTTP gate has
+    already decided the caller may have. The gate is unchanged, still fails closed on an
+    empty ADMIN_EMAILS, and still answers 404 to everyone else.
+
+    Called only from the two admin guards, after that check has passed. A no-op unless
+    ENABLE_RLS is set.
+    """ % RLS_ROLE
+    if not rls_enabled():
+        return
+    from sqlalchemy import text
+    try:
+        db.execute(text("SET LOCAL ROLE NONE"))
+        global _RLS_OPERATOR_UNSCOPED
+        _RLS_OPERATOR_UNSCOPED += 1
+    except Exception as e:
+        # Same philosophy as enter_tenant_scope: never break the request. The cost of
+        # failing here is a filtered console, which is what it already does today.
+        db.rollback()
+        global _RLS_OPERATOR_FAILED, _RLS_LAST_ERROR
+        _RLS_OPERATOR_FAILED += 1
+        _RLS_LAST_ERROR = str(e)[:300]
+        print(f"[rls] could not leave tenant scope for an operator request: {e} "
+              f"- the admin console will show a tenant-filtered view.")

@@ -28,9 +28,19 @@ router = APIRouter(prefix="/api/admin", tags=["admin"])
 _NOT_FOUND = HTTPException(status_code=404, detail="Not Found")
 
 
-def require_admin(user: models.User) -> None:
+def require_admin(user: models.User, db: Session = None) -> None:
+    """The allowlist check, and then out of the caller's tenant scope.
+
+    Pass `db` on anything that reads platform-wide data. get_current_user puts every
+    authenticated request into an RLS tenant scope, and the policies exempt only
+    app_is_admin() - users.role = 'admin' - which the console deliberately does not
+    require. Without this step the console renders a view filtered to the operator's own
+    rows and says nothing about it: see database.leave_tenant_scope.
+    """
     if not auth.is_platform_admin(user):
         raise _NOT_FOUND
+    if db is not None:
+        database.leave_tenant_scope(db)
 
 
 @router.get("/me")
@@ -38,6 +48,8 @@ def admin_me(current_user: models.User = Depends(auth.get_current_user)):
     """Whether this caller may open the console. 404 when they may not, so the
     answer is indistinguishable from the route not being there - the page uses the
     status, not the body, to decide what to render."""
+    # No db dependency and nothing to read but the caller's own address, so there is
+    # no tenant scope to step out of here.
     require_admin(current_user)
     return {"is_admin": True, "email": current_user.email}
 
@@ -45,7 +57,7 @@ def admin_me(current_user: models.User = Depends(auth.get_current_user)):
 @router.get("/users")
 def list_users(db: Session = Depends(database.get_db),
                current_user: models.User = Depends(auth.get_current_user)):
-    require_admin(current_user)
+    require_admin(current_user, db)
     rows = db.query(models.User).order_by(models.User.id.desc()).all()
     return [{
         "id": u.id,
@@ -60,7 +72,7 @@ def list_users(db: Session = Depends(database.get_db),
 @router.get("/summary")
 def summary(db: Session = Depends(database.get_db),
             current_user: models.User = Depends(auth.get_current_user)):
-    require_admin(current_user)
+    require_admin(current_user, db)
 
     def counts(column):
         return {k or "unknown": n for k, n in db.query(column, func.count()).group_by(column).all()}
@@ -126,7 +138,7 @@ def activity(days: int = 30, db: Session = Depends(database.get_db),
     accounts created before the log existed have no register event, and showing the
     register count alone would quietly under-report how many people have signed up.
     """
-    require_admin(current_user)
+    require_admin(current_user, db)
     # Clamped, not defaulted: `days or 30` turned ?days=0 into a month, which is a
     # surprising answer to a nonsense question. The rule is simply [1, 365].
     days = max(1, min(int(days), _ACTIVITY_MAX_DAYS))
@@ -211,7 +223,7 @@ def set_specialist_price(slug: str, body: SpecialistPriceBody,
     Admin only: this is what prospects are told a service costs. Upserts by slug, so the
     same call creates the override or changes it.
     """
-    require_admin(current_user)
+    require_admin(current_user, db)
     label = (body.price_label or "").strip()
     if not label:
         raise HTTPException(status_code=400, detail="price_label is required.")
@@ -233,7 +245,7 @@ def set_specialist_price(slug: str, body: SpecialistPriceBody,
 def clear_specialist_price(slug: str, db: Session = Depends(database.get_db),
                            current_user: models.User = Depends(auth.get_current_user)):
     """Drop an override, so the package goes back to the figure built into the page."""
-    require_admin(current_user)
+    require_admin(current_user, db)
     row = (db.query(models.SpecialistPackagePrice)
              .filter(models.SpecialistPackagePrice.slug == slug).first())
     if row is None:
@@ -254,7 +266,7 @@ def list_expert_inquiries(db: Session = Depends(database.get_db),
     `emailed` is the part worth reading: false means the email never went out and this row
     is the only record that anyone asked. Before these were stored, that case was invisible.
     """
-    require_admin(current_user)
+    require_admin(current_user, db)
     rows = (db.query(models.ExpertInquiry)
               .order_by(models.ExpertInquiry.created_at.desc(),
                         models.ExpertInquiry.id.desc()).all())
@@ -284,7 +296,7 @@ def set_expert_inquiry_status(inquiry_id: int, body: InquiryStatusBody,
                               db: Session = Depends(database.get_db),
                               current_user: models.User = Depends(auth.get_current_user)):
     """Mark an enquiry new / contacted / closed, so the desk is not run from memory."""
-    require_admin(current_user)
+    require_admin(current_user, db)
     status = (body.status or "").strip().lower()
     if status not in _INQUIRY_STATUSES:
         raise HTTPException(status_code=400,

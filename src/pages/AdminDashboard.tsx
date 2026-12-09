@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Users2, CreditCard, Cpu, RefreshCw, Tag, Activity, Mail } from 'lucide-react';
+import { Users2, CreditCard, Cpu, RefreshCw, Tag, Activity, Mail, ShieldCheck } from 'lucide-react';
 import { SPECIALIST_PACKAGES } from '../data/specialistPackages';
 import '../App.css';
 
@@ -264,6 +264,52 @@ function ActivityPanel() {
 }
 
 
+/* Configuration health, from the four blocks /api/admin/summary has always returned and
+   nothing ever rendered: payments_config, auth_config, rls_config and admin_access.
+
+   Each exists because the state it reports is otherwise visible only in a boot log nobody
+   tails - a deployment taking money with no webhook secret, one signing tokens with the
+   key from this repository, one where ENABLE_RLS reads true while every scope attempt
+   fails. The `detail` strings are the server's own words, shown rather than re-worded, so
+   this panel cannot drift from what the server actually decided. */
+type HealthState = 'ok' | 'warn' | 'bad';
+const HEALTH_COLOUR: Record<HealthState, string> = { ok: '#00E676', warn: '#FFB300', bad: '#ff6b7a' };
+
+function healthRows(data: any): { label: string; state: HealthState; detail: string }[] {
+  const p = data.payments_config || {};
+  const a = data.auth_config || {};
+  const r = data.rls_config || {};
+  const ad = data.admin_access || {};
+
+  const payments: HealthState = p.at_risk ? 'bad' : p.checkout_configured && p.webhook_configured ? 'ok' : 'warn';
+  /* Not a judgement of our own: `enabled` is the switch, `silently_unenforced` is the
+     server's name for switched-on-and-failing-every-time, which reads identical to
+     working from outside. */
+  const rls: HealthState = r.silently_unenforced ? 'bad' : r.enabled ? 'ok' : 'warn';
+
+  const rows = [
+    { label: 'Payments', state: payments, detail: p.detail || '—' },
+    { label: 'Token signing key', state: (a.jwt_key_ok ? 'ok' : 'bad') as HealthState, detail: a.detail || '—' },
+    { label: 'Tenant isolation', state: rls, detail: r.detail || '—' },
+    { label: 'Operator access', state: (ad.configured ? 'ok' : 'bad') as HealthState, detail: ad.detail || '—' },
+  ];
+
+  /* The one that decides whether anything else on this page can be believed. Every panel
+     below reads platform-wide tables, and an authenticated request arrives inside its own
+     RLS tenant scope; the admin guards step back out of it. When that step fails the
+     console still renders, filtered to this operator's own rows, with no other sign. */
+  if ((r.operator_unscope_failed || 0) > 0) {
+    rows.push({
+      label: 'Console read scope',
+      state: 'bad' as HealthState,
+      detail: `${r.operator_unscope_failed} operator request(s) could not leave tenant scope, so the `
+            + `panels below are showing one tenant's slice rather than the whole platform. `
+            + `${r.last_error ? 'Last error: ' + r.last_error : ''}`,
+    });
+  }
+  return rows;
+}
+
 function Summary() {
   const [data, setData] = useState<any>(null);
   useEffect(() => { fetch('/api/admin/summary', { headers: authHeaders() }).then(readJson).then(setData).catch(() => setData(null)); }, []);
@@ -274,17 +320,46 @@ function Summary() {
     { label: 'PAYOUTS TO REVIEW', value: (data.payouts_by_status?.submitted || 0) + (data.payouts_by_status?.under_review || 0), sub: `${data.payouts_by_status?.approved || 0} approved, awaiting transfer` },
     { label: 'PAYOUTS PAID', value: data.payouts_by_status?.paid || 0, sub: `${data.payouts_by_status?.rejected || 0} rejected` },
     { label: 'DIRECT DEALS', value: sum(data.direct_deals_by_status), sub: Object.entries(data.direct_deals_by_status || {}).map(([k, v]) => `${v} ${k}`).join(' · ') || 'none yet' },
+    /* Both were computed by /summary and shown nowhere. Posted deals are the marketplace
+       side of the same desk as DIRECT DEALS, and a cashout request is a creator waiting
+       on money. */
+    { label: 'POSTED DEALS', value: sum(data.posted_deals_by_status), sub: Object.entries(data.posted_deals_by_status || {}).map(([k, v]) => `${v} ${String(k).toLowerCase()}`).join(' · ') || 'none yet' },
+    { label: 'CASHOUT REQUESTS', value: data.collab_payment_requests || 0, sub: 'collab applications asking to be paid' },
   ];
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
-      {tiles.map(t => (
-        <div key={t.label} style={panel}>
-          <div style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 700, letterSpacing: '0.05em' }}>{t.label}</div>
-          <div style={{ fontSize: '28px', fontWeight: 800, margin: '6px 0 4px' }}>{t.value}</div>
-          <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{t.sub}</div>
+    <>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
+        {tiles.map(t => (
+          <div key={t.label} style={panel}>
+            <div style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 700, letterSpacing: '0.05em' }}>{t.label}</div>
+            <div style={{ fontSize: '28px', fontWeight: 800, margin: '6px 0 4px' }}>{t.value}</div>
+            <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{t.sub}</div>
+          </div>
+        ))}
+      </div>
+
+      <div style={{ ...panel, marginTop: '24px' }}>
+        <h2 style={{ fontSize: '18px', margin: '0 0 6px', fontFamily: 'var(--font-heading)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <ShieldCheck size={18} color="#00C4CC" /> System health
+        </h2>
+        <p style={{ margin: '0 0 16px', fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+          Configuration, not counts. These states were already reported by the server and
+          shown nowhere &mdash; a half-configured deployment looks completely normal from
+          outside.
+        </p>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          {healthRows(data).map(h => (
+            <div key={h.label} style={{ display: 'flex', gap: '10px', alignItems: 'flex-start' }}>
+              <span style={{ width: '9px', height: '9px', borderRadius: '50%', background: HEALTH_COLOUR[h.state], marginTop: '5px', flexShrink: 0 }} />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: '13px', fontWeight: 700 }}>{h.label}</div>
+                <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.6 }}>{h.detail}</div>
+              </div>
+            </div>
+          ))}
         </div>
-      ))}
-    </div>
+      </div>
+    </>
   );
 }
 

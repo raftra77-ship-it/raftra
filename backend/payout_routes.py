@@ -52,12 +52,21 @@ def _my_handles(db: Session, user: models.User) -> set:
     return {clean_handle(r.handle) for r in rows if r.handle}
 
 
-def _require_admin(user: models.User):
+def _require_admin(user: models.User, db: Session = None):
     """The same allowlist the console uses: these routes read creator bank
     details, so they belong to exactly the people who run the platform and to no
-    account that merely holds a role in the database."""
+    account that merely holds a role in the database.
+
+    `db` steps the request back out of its RLS tenant scope, which is what makes the
+    desk show anything at all. creator_payout_requests is policed by
+    `app_norm_handle(creator_handle) IN (SELECT app_my_handles()) OR app_is_admin()`:
+    an operator who is on ADMIN_EMAILS but does not hold users.role = 'admin' matches
+    neither arm, so every query here came back empty and the desk read "Nothing here."
+    with requests pending. See database.leave_tenant_scope."""
     if not auth.is_platform_admin(user):
         raise HTTPException(status_code=404, detail="Not Found")
+    if db is not None:
+        database.leave_tenant_scope(db)
 
 
 def _mask_account(number: Optional[str]) -> Optional[str]:
@@ -233,7 +242,7 @@ def get_my_payouts(db: Session = Depends(database.get_db),
 @router.get("/admin/all")
 def get_all_payout_requests(status: Optional[str] = None, db: Session = Depends(database.get_db),
                             current_user: models.User = Depends(auth.get_current_user)):
-    _require_admin(current_user)
+    _require_admin(current_user, db)
     q = db.query(models.CreatorPayoutRequest)
     if status:
         q = q.filter(models.CreatorPayoutRequest.status == status)
@@ -246,7 +255,7 @@ async def approve_payout_request(payout_id: int, req: Optional[PayoutReviewReque
                                  db: Session = Depends(database.get_db),
                                  current_user: models.User = Depends(auth.get_current_user)):
     """Record that the request checks out and a transfer should be made. Transfers nothing."""
-    _require_admin(current_user)
+    _require_admin(current_user, db)
     payout = _payout(db, payout_id)
     if payout.status not in ("submitted", "under_review"):
         raise HTTPException(status_code=409, detail=f"This request is already {payout.status}.")
@@ -267,7 +276,7 @@ async def approve_payout_request(payout_id: int, req: Optional[PayoutReviewReque
 async def reject_payout_request(payout_id: int, req: PayoutReviewRequest,
                                 db: Session = Depends(database.get_db),
                                 current_user: models.User = Depends(auth.get_current_user)):
-    _require_admin(current_user)
+    _require_admin(current_user, db)
     payout = _payout(db, payout_id)
     if payout.status == "paid":
         raise HTTPException(status_code=409, detail="This request was already paid.")
@@ -294,7 +303,7 @@ async def mark_payout_paid(payout_id: int, req: PayoutReviewRequest,
                            current_user: models.User = Depends(auth.get_current_user)):
     """Close the loop after a transfer has actually been made, with its reference, so "paid"
     means paid rather than "an endpoint was called"."""
-    _require_admin(current_user)
+    _require_admin(current_user, db)
     payout = _payout(db, payout_id)
     if payout.status != "approved":
         raise HTTPException(status_code=409, detail="Approve the request first.")
